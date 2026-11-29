@@ -1,0 +1,10 @@
+[Unit]
+Description=Check that the active KOWRK API slot is running
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
