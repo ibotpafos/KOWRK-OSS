@@ -20,7 +20,7 @@ jobs:
       - run: cargo clippy --locked
       - run: cargo build --locked
       - run: cargo test --locked
-      - run: node --test tests/workspace.mjs
+      - run: node --test tests/workspace.mjs tests/rolling-updates.mjs
       - run: node --test tests/screen-state.mjs tests/browser-call-handoff.mjs tests/mobile-calls.mjs
 
   signaling:

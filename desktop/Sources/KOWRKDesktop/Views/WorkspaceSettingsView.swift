@@ -53,11 +53,13 @@ struct WorkspaceSettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button("Назад", systemImage: "chevron.left") { store.showsSettings = false }
-                    .workspaceGlassButton()
-                    .disabled(store.signingOut)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Назад · Esc")
+                WorkspaceActionBar {
+                    Button("Назад", systemImage: "chevron.left") { store.showsSettings = false }
+                        .disabled(store.signingOut)
+                        .keyboardShortcut(.cancelAction)
+                        .help("Назад · Esc")
+                }
+                .buttonStyle(WorkspaceActionButtonStyle())
                 Text("Настройки")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
@@ -75,31 +77,26 @@ struct WorkspaceSettingsView: View {
                                 .font(.callout.weight(category == item ? .semibold : .regular))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 10)
-                                .frame(height: 34)
-                                .background(category == item ? WorkspaceTheme.accent.opacity(0.14) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 8))
-                                .contentShape(Rectangle())
+                                .frame(height: 44)
+                                .foregroundStyle(category == item ? WorkspaceTheme.accent : Color.primary)
+                                .background(category == item ? WorkspaceTheme.selected : .clear, in: Capsule())
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(category == item ? .isSelected : [])
                     }
                 }
-                .padding(8)
-                .frame(width: 174)
-                .workspacePanel()
+                .padding(10)
+                .frame(width: 184)
+                .workspaceGlass(in: .rect(cornerRadius: WorkspaceTheme.chatPanelRadius))
                 .accessibilityElement(children: .contain)
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(category.rawValue)
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(WorkspaceTheme.inset)
-                    Divider()
-                    settingsForm
-                        .id(category)
-                }
-                .workspacePanel()
-                .clipShape(RoundedRectangle(cornerRadius: WorkspaceTheme.radius))
+                settingsForm
+                    .id(category)
+                    .clipShape(.rect(cornerRadius: WorkspaceTheme.chatPanelRadius))
+                    .workspacePanel(radius: WorkspaceTheme.chatPanelRadius)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(category.rawValue)
             }
         }
         .padding(20)
@@ -134,6 +131,7 @@ struct WorkspaceSettingsView: View {
                 if let user = store.user {
                     LabeledContent("Вы вошли как", value: user.name)
                     Button("Выйти из аккаунта", role: .destructive, action: store.signOut)
+                        .workspaceGlassButton()
                         .disabled(store.signingOut)
                 } else {
                     Text("Войдите в рабочую площадку, чтобы управлять аккаунтом.")
@@ -183,6 +181,7 @@ struct WorkspaceSettingsView: View {
                     store.notice = "Не удалось открыть папку локальных записей."
                 }
             }
+            .workspaceGlassButton()
         }
     }
 
@@ -197,6 +196,7 @@ struct WorkspaceSettingsView: View {
                         store.invite(invite)
                         invite = ""
                     }
+                    .workspaceGlassButton()
                     .disabled(invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 ForEach(store.members) { member in

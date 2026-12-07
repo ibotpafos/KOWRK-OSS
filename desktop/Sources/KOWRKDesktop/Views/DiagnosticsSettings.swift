@@ -9,6 +9,7 @@ struct DiagnosticsSettings: View {
             Button("Отчёт об ошибке…", systemImage: "ladybug") {
                 Task { draft = await DiagnosticLog.shared.snapshot() }
             }
+            .workspaceGlassButton()
             .disabled(store.user == nil || store.diagnosticsBusy)
             .sheet(item: $draft) { report in
                 VStack(alignment: .leading, spacing: 12) {
@@ -17,16 +18,17 @@ struct DiagnosticsSettings: View {
                         .foregroundStyle(.secondary)
                     ScrollView { DiagnosticDetails(report: report) }
                         .frame(minHeight: 170, maxHeight: 290)
-                    HStack {
-                        Spacer()
+                    WorkspaceActionBar {
                         Button("Отмена", role: .cancel) { draft = nil }
                         Button("Отправить владельцу") {
                             store.submitDiagnostic(report)
                             draft = nil
                         }
-                        .buttonStyle(.borderedProminent)
+                        .foregroundStyle(WorkspaceTheme.accent)
                         .disabled(store.user == nil || store.diagnosticsBusy)
                     }
+                    .buttonStyle(WorkspaceActionButtonStyle())
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(20)
                 .frame(width: 460)
@@ -42,6 +44,7 @@ struct DiagnosticsSettings: View {
         if store.membersAllowed {
             Section("Отчёты команды") {
                 Button("Загрузить отчёты", action: store.loadDiagnostics)
+                    .workspaceGlassButton()
                     .disabled(store.diagnosticsBusy)
                 if let reports = store.diagnosticReports {
                     Text(reports.isEmpty ? "Нет отчётов." : "Загружено отчётов: \(reports.count)")

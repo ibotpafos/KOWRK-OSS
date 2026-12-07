@@ -126,7 +126,7 @@ struct WorkspacePeekView: View {
                         .buttonStyle(.plain)
                 }
             }
-            HStack(spacing: 22) {
+            WorkspaceActionBar {
                 callAction("Отклонить", icon: "phone.down.fill", color: .red, action: store.declineIncomingCall)
                 callAction("С видео", icon: "video.fill", color: .blue) { answer(id, video: true) }
                 callAction("Ответить", icon: "phone.fill", color: .green) { answer(id, video: false) }
@@ -141,14 +141,12 @@ struct WorkspacePeekView: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(color, in: Circle())
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(color)
                 Text(title).font(.caption)
                     .foregroundStyle(.white)
             }
-            .frame(width: 75)
+            .frame(width: 75, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -200,7 +198,7 @@ struct WorkspacePeekView: View {
                 store.call.showsStage = false
                 openWorkspace(nil)
             }
-                .buttonStyle(.bordered)
+            .workspaceGlassButton()
                 .fixedSize()
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }

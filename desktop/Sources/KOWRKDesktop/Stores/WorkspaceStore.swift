@@ -735,7 +735,7 @@ final class WorkspaceStore {
     }
 
     func previewImage(_ attachment: Message.Attachment) {
-        guard attachment.isImage, images[attachment.id] == nil else { return }
+        guard attachment.usesInlinePreview, images[attachment.id] == nil else { return }
         downloadPreview(attachment)
     }
 
@@ -823,7 +823,7 @@ final class WorkspaceStore {
                 if attachment.isImage, images[attachment.id] == nil { failedImages.insert(attachment.id) }
                 return
             }
-            if attachment.isImage, images[attachment.id] == nil {
+            if attachment.usesInlinePreview, images[attachment.id] == nil {
                 if let picture = Self.thumbnail(at: target.url) {
                     images[attachment.id] = picture
                     failedImages.remove(attachment.id)
@@ -862,6 +862,12 @@ final class WorkspaceStore {
         histories[id]?.before = before
         histories[id]?.error = nil
         return true
+    }
+
+    private func resumeHistory(in id: String) {
+        guard connected, selected == id, let history = histories[id],
+              !history.loaded || history.catchup != nil else { return }
+        load(id, after: history.catchup)
     }
 
     private func merge(_ messages: [Message], into id: String) {
@@ -1034,7 +1040,7 @@ final class WorkspaceStore {
                 }
                 failedImages.removeAll()
                 refresh()
-                if let selected, let cursor = histories[selected]?.catchup { load(selected, after: cursor) }
+                if let selected { resumeHistory(in: selected) }
             } else {
                 sentReads = [:]
                 presenceUpdates = [:]
@@ -1061,11 +1067,10 @@ final class WorkspaceStore {
                 let next = messages.last?.seq ?? cursor
                 let more = messages.count == 50 && next > cursor
                 histories[id]?.catchup = more ? next : nil
-                if more { load(id, after: next) }
             } else {
                 histories[id]?.more = messages.count == 50
-                if event.before == nil, connected, let cursor = histories[id]?.catchup { load(id, after: cursor) }
             }
+            resumeHistory(in: id)
         case "search":
             guard let query = event.query, query == searchQuery else { return }
             if let error = event.message {
@@ -1078,6 +1083,7 @@ final class WorkspaceStore {
                   histories[id]?.requestID == requestID else { return }
             histories[id]?.requestID = nil
             histories[id]?.error = event.message
+            if histories[id]?.before != nil, histories[id]?.catchup != nil { resumeHistory(in: id) }
         case "read_error":
             if let id = event.conversation_id, sentReads[id] == event.seq { sentReads[id] = nil }
         case "queued", "restored_pending":

@@ -25,21 +25,24 @@ struct ProtectedCallSheet: View {
                     generated = CallEncryptionKey.generateCode()
                     code = generated
                 }
+                .workspaceGlassButton()
                 if !generated.isEmpty, generated == code {
                     Text(generated).font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled)
                         .accessibilityIdentifier("protected-call-generated")
                 }
             }
-            HStack {
-                Spacer()
+            WorkspaceActionBar {
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(returning ? "Продолжить" : incoming ? "Ответить" : "Позвонить") {
                     if let key { confirm(key) }
                 }
+                .foregroundStyle(WorkspaceTheme.accent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(key == nil)
             }
+            .buttonStyle(WorkspaceActionButtonStyle())
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(20)
         .frame(width: 460)

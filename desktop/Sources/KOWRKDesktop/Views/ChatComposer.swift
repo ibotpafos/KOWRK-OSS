@@ -57,8 +57,6 @@ struct ChatComposer: View {
                 } else {
                     icon("Прикрепить файл", symbol: "paperclip") { choosingFile = true }
                         .disabled(attachment?.bytes != nil || voice.requesting)
-                        .padding(4)
-                        .workspaceGlass(in: Circle(), interactive: true)
                     entry
                     let sending = canSendAttachment || hasDraft
                     icon(sending ? "Отправить" : "Записать голосовое сообщение",
@@ -69,14 +67,12 @@ struct ChatComposer: View {
                         .keyboardShortcut(sending ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .help(sending ? (sendWithEnter ? "Отправить · ↩. Новая строка · ⇧↩" : "Отправить · ⌘↩") :
                             "Записать голосовое сообщение")
-                        .padding(4)
-                        .workspaceGlass(in: Circle(), interactive: true)
                 }
             }
-            .padding(voice.startedAt == nil ? 0 : 4)
-            .background {
-                if voice.startedAt != nil { outline.fill(.regularMaterial) }
-            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(WorkspaceTheme.background.opacity(0.52), in: outline)
+            .workspaceGlass(in: outline, interactive: true)
         }
         .workspaceGlassGroup()
         .overlay {
@@ -158,8 +154,6 @@ struct ChatComposer: View {
                     .padding(10)
                 }
         }
-        .padding(4)
-        .workspaceGlass(in: outline)
     }
 
     @discardableResult
@@ -243,17 +237,18 @@ struct ChatComposer: View {
     private func icon(_ title: String, symbol: String, emphasized: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: emphasized ? .semibold : .medium))
-                .foregroundStyle(emphasized ? WorkspaceTheme.accentInk : Color.primary)
+                .foregroundStyle(emphasized ? WorkspaceTheme.accent : Color.primary)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .frame(width: 36, height: 36)
                 .background {
-                    Circle().fill(WorkspaceTheme.action).opacity(emphasized ? 1 : 0)
+                    if emphasized {
+                        Circle()
+                            .fill(WorkspaceTheme.accent.opacity(0.14))
+                            .frame(width: 34, height: 34)
+                    }
                 }
                 .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: symbol)
-                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
         .accessibilityLabel(title)
         .help(title)
     }

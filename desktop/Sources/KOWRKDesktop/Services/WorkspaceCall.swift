@@ -81,27 +81,35 @@ final class WorkspaceCall: NSObject {
         AudioManager.shared.capturePostProcessingDelegate = rnnoise && microphone && screenAudioTrack == nil ? denoise : nil
     }
 
-    private func prepareScreenAudio(in room: Room) throws {
+    private func prepareScreenAudio(in room: Room) async throws {
         guard let track = room.localParticipant.audioTracks.first(where: { $0.source == .microphone })?.track as? LocalAudioTrack else {
             throw CocoaError(.featureUnsupported)
         }
-        try track.setAudioProcessingOptions(screenAudioProcessing(true))
+        let processing = screenAudioProcessing(true)
+        try await Task.detached(priority: .userInitiated) {
+            try track.setAudioProcessingOptions(processing)
+            AudioManager.shared.capturePostProcessingDelegate = nil
+        }.value
+        try Task.checkCancellation()
         screenAudioTrack = track
-        applyDenoise()
     }
 
     private func screenAudioProcessing(_ enabled: Bool) -> AudioProcessingOptions {
+        // Keep the live microphone on the software path when restoring its effects.
         AudioProcessingOptions(
             echoCancellation: captureOptions.echoCancellation,
             autoGainControl: !enabled && captureOptions.autoGainControl,
             noiseSuppression: !enabled && captureOptions.noiseSuppression,
             highpassFilter: !enabled && captureOptions.highpassFilter,
-            echoCancellationMode: enabled ? .software : captureOptions.echoCancellationMode)
+            echoCancellationMode: .software,
+            autoGainControlMode: .software,
+            noiseSuppressionMode: .software)
     }
 
-    private func forwardScreenAudio(_ enabled: Bool) {
-        screenCapture?.setAudioForwarding(enabled)
-        sharingAudio = enabled
+    private func forwardScreenAudio(_ enabled: Bool) async {
+        guard let capture = screenCapture else { return }
+        await capture.setAudioForwarding(enabled)
+        if screenCapture === capture { sharingAudio = enabled }
     }
 
     func applyOutputVolume() {
@@ -348,7 +356,7 @@ final class WorkspaceCall: NSObject {
         let connecting = connection
         let changing = operation
         let capture = screenCapture
-        forwardScreenAudio(false)
+        sharingAudio = false
         room = nil
         connectedAt = nil
         reconnecting = false
@@ -366,7 +374,6 @@ final class WorkspaceCall: NSObject {
         microphone = false
         screenAudioTrack = nil
         suppressRecordingMic = false
-        AudioManager.shared.capturePostProcessingDelegate = nil
         camera = false
         sharing = false
         busy = false
@@ -382,6 +389,7 @@ final class WorkspaceCall: NSObject {
                 await oldRoom.disconnect()
                 await connecting?.value
                 await changing?.value
+                await Task.detached { AudioManager.shared.capturePostProcessingDelegate = nil }.value
             }
         }
     }
@@ -396,7 +404,8 @@ final class WorkspaceCall: NSObject {
             try Task.checkCancellation()
             let wasSharingAudio = self.sharingAudio
             if !enabled {
-                self.forwardScreenAudio(false)
+                await self.forwardScreenAudio(false)
+                guard self.room === room else { return }
                 self.suppressRecordingMic = true
                 self.syncRecording(in: room)
             }
@@ -409,15 +418,15 @@ final class WorkspaceCall: NSObject {
             do {
                 try await room.localParticipant.setMicrophone(enabled: enabled, captureOptions: self.captureOptions)
             } catch {
-                if self.room === room, wasSharingAudio { self.forwardScreenAudio(true) }
+                if self.room === room, wasSharingAudio { await self.forwardScreenAudio(true) }
                 throw error
             }
             guard self.room === room else { return }
             self.microphone = enabled
             self.applyDenoise()
             if enabled, self.screenCapture?.includesAudio == true {
-                try self.prepareScreenAudio(in: room)
-                self.forwardScreenAudio(true)
+                try await self.prepareScreenAudio(in: room)
+                await self.forwardScreenAudio(true)
             }
         }
     }
@@ -466,9 +475,11 @@ final class WorkspaceCall: NSObject {
             do {
                 if let filter = await capture.pick() {
                     try Task.checkCancellation()
+                    // Switch the microphone to software processing before system audio capture.
+                    if includesAudio { try await self.prepareScreenAudio(in: room) }
+                    try Task.checkCancellation()
                     try await capture.start(filter, fps: fps)
                     try Task.checkCancellation()
-                    if includesAudio { try self.prepareScreenAudio(in: room) }
                     try await room.localParticipant.publish(
                         videoTrack: track,
                         options: VideoPublishOptions(
@@ -477,8 +488,8 @@ final class WorkspaceCall: NSObject {
                             preferredCodec: .h264))
                     try Task.checkCancellation()
                     if self.room === room {
-                        self.forwardScreenAudio(includesAudio)
-                        self.sharing = true
+                        await self.forwardScreenAudio(includesAudio)
+                        if self.room === room { self.sharing = true }
                     }
                     return
                 }
@@ -502,16 +513,20 @@ final class WorkspaceCall: NSObject {
 
     private func clearScreenCapture(_ capture: CallScreenCapture, in room: Room) async {
         guard screenCapture === capture else { return }
-        forwardScreenAudio(false)
+        sharingAudio = false
         screenCapture = nil
         await capture.stop()
         guard self.room === room, let track = screenAudioTrack else { return }
         screenAudioTrack = nil
-        applyDenoise()
+        let processing = screenAudioProcessing(false)
+        let denoise = rnnoise && microphone ? denoise : nil
         do {
-            try track.setAudioProcessingOptions(screenAudioProcessing(false))
+            try await Task.detached(priority: .userInitiated) {
+                defer { AudioManager.shared.capturePostProcessingDelegate = denoise }
+                try track.setAudioProcessingOptions(processing)
+            }.value
         } catch {
-            self.error = "Не удалось восстановить обработку микрофона"
+            if self.room === room { self.error = "Не удалось восстановить обработку микрофона" }
         }
     }
 

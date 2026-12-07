@@ -26,7 +26,7 @@ struct ConversationSidebar: View {
             conversationList
             footer
         }
-        .background(WorkspaceTheme.sidebar)
+        .background(WorkspaceTheme.sidebar, in: .rect(cornerRadius: WorkspaceTheme.chatPanelRadius))
         .task(id: search) {
             let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
             guard query.count >= 2, store.user != nil else {
@@ -58,13 +58,14 @@ struct ConversationSidebar: View {
                     searchFocused = true
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .workspacePanel(radius: 16)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .frame(height: 46)
+        .workspaceGlass(in: Capsule(), interactive: true)
     }
 
     private var conversationList: some View {
@@ -86,6 +87,8 @@ struct ConversationSidebar: View {
             }
             ForEach(entries) { chat in
                 let last = store.lastMessage(chat.id)
+                let selected = store.selected == chat.id
+                let titleColor = selected ? WorkspaceTheme.accent : Color.primary
                 HStack(spacing: 10) {
                     WorkspaceAvatar(name: chat.title, team: chat.isTeam, size: 38)
                         .overlay(alignment: .bottomTrailing) {
@@ -104,7 +107,8 @@ struct ConversationSidebar: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 5) {
-                                Text(chat.title).fontWeight(.medium).lineLimit(1)
+                                Text(chat.title).fontWeight(selected ? .semibold : .medium)
+                                    .foregroundStyle(titleColor).lineLimit(1)
                                 if store.isPinned(chat.id) {
                                     Image(systemName: "pin.fill").accessibilityLabel("Закреплён")
                                 }
@@ -119,7 +123,8 @@ struct ConversationSidebar: View {
                                         .fixedSize()
                                 }
                             }
-                            Text(chat.title).fontWeight(.medium).lineLimit(1)
+                            Text(chat.title).fontWeight(selected ? .semibold : .medium)
+                                .foregroundStyle(titleColor).lineLimit(1)
                         }
                         let draft = store.draft(in: chat.id).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !chat.call_active, !draft.isEmpty {
@@ -135,8 +140,14 @@ struct ConversationSidebar: View {
                         }
                     }
                 }
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
+                .padding(.vertical, 7)
+                .contentShape(.rect(cornerRadius: 16))
+                .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(selected ? WorkspaceTheme.selected : .clear)
+                        .padding(.horizontal, WorkspaceTheme.chatInset)
+                )
                 .contextMenu {
                     Button(store.isPinned(chat.id) ? "Открепить чат" : "Закрепить чат",
                            systemImage: store.isPinned(chat.id) ? "pin.slash" : "pin") {
@@ -151,12 +162,13 @@ struct ConversationSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .tint(.gray)
+        .tint(.clear)
         .scrollContentBackground(.hidden)
         .overlay {
             if entries.isEmpty && store.results.isEmpty {
-                Text(search.isEmpty ? "Диалогов пока нет" : "Ничего не найдено")
-                    .font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
+                WorkspaceStateLabel(title: search.isEmpty ? "Диалогов пока нет" : "Ничего не найдено",
+                                    symbol: search.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass")
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -182,11 +194,7 @@ struct ConversationSidebar: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 12) {
-            Button("Новый чат", systemImage: "plus", action: newConversation)
-                .buttonStyle(WorkspacePrimaryButton())
-                .help("Новый чат · ⌘N")
-            Divider()
+        VStack(spacing: 8) {
             HStack(spacing: 9) {
                 if let user = store.user {
                     WorkspaceAvatar(name: user.name, size: 30)
@@ -205,16 +213,21 @@ struct ConversationSidebar: View {
                     .accessibilityElement(children: .combine)
                 }
                 Spacer(minLength: 0)
-                Button {
-                    store.showsSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Настройки")
-                .help("Настройки · ⌘,")
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .workspaceGlass(in: Capsule())
+
+            WorkspaceActionBar {
+                Button("Новый чат", systemImage: "plus", action: newConversation)
+                    .foregroundStyle(WorkspaceTheme.accent)
+                    .buttonStyle(WorkspaceActionButtonStyle())
+                    .help("Новый чат · ⌘N")
+                Spacer(minLength: 0)
+                Button("Настройки", systemImage: "gearshape") { store.showsSettings = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+                    .help("Настройки · ⌘,")
             }
         }
         .padding(.horizontal, WorkspaceTheme.chatInset)

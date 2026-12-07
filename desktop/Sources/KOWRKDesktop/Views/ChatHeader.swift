@@ -38,7 +38,7 @@ struct ChatHeader: View {
                     .gesture(WindowDragGesture())
                     .allowsWindowActivationEvents(true)
 
-                HStack(spacing: 12) {
+                WorkspaceActionBar {
                     Group {
                         Button("Позвонить", systemImage: "phone") { placeCall(false) }.help("Позвонить")
                         Button("Видеозвонок", systemImage: "video") { placeCall(true) }.help("Видеозвонок")
@@ -46,6 +46,7 @@ struct ChatHeader: View {
                     .disabled(!callEnabled)
                     Button("Поиск в чате", systemImage: "magnifyingglass", action: toggleSearch)
                         .keyboardShortcut("f")
+                        .accessibilityIdentifier("chat-search-toggle")
                         .help("Поиск в чате · ⌘F")
                     Menu("Действия чата", systemImage: "ellipsis") {
                         Button("Отправить ссылку на звонок", systemImage: "paperplane", action: sendCallLink)
@@ -58,12 +59,10 @@ struct ChatHeader: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+                    .frame(minWidth: 44)
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .frame(height: 46)
-                .workspaceGlass(in: Capsule(), interactive: true)
+                .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
                 .layoutPriority(1)
             }
 
@@ -77,10 +76,11 @@ struct ChatHeader: View {
                         .defaultFocus($searching, true)
                         .onExitCommand(perform: toggleSearch)
                     Button("Закрыть поиск", systemImage: "xmark", action: toggleSearch)
-                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.leading, 14)
+                .padding(.trailing, 4)
                 .workspaceGlass(in: Capsule(), interactive: true)
                 .transition(.opacity.combined(with: .offset(y: -5)))
             }

@@ -5,14 +5,9 @@ enum WorkspaceTheme {
     static let background = adaptive(light: 0xF7F6F4, dark: 0x111112)
     static let surface = adaptive(light: 0xFFFFFF, dark: 0x19191B)
     static let outgoing = adaptive(light: 0xFBE8E2, dark: 0x322323)
+    static let selected = adaptive(light: 0xDAD7D4, dark: 0x38383A)
     static let accent = adaptive(light: 0xA53524, dark: 0xFF9B83)
-    static let accentInk = Color(nsColor: rgb(0x140E0D))
     static let online = adaptive(light: 0x177052, dark: 0x63D9AF)
-    static let action = LinearGradient(
-        colors: [Color(nsColor: rgb(0xFF8740)), Color(nsColor: rgb(0xFF6383))],
-        startPoint: .leading,
-        endPoint: .trailing
-    )
     static let field = Color.primary.opacity(0.065)
     static let hairline = Color.primary.opacity(0.10)
     static let inset: CGFloat = 16
@@ -35,22 +30,6 @@ enum WorkspaceTheme {
             blue: CGFloat(hex & 0xFF) / 255,
             alpha: 1
         )
-    }
-}
-
-struct WorkspacePrimaryButton: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(WorkspaceTheme.accentInk)
-            .frame(maxWidth: .infinity, minHeight: 36)
-            .background(WorkspaceTheme.action, in: Capsule())
-            .contentShape(Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

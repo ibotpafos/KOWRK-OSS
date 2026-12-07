@@ -8,11 +8,13 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { verifyScreenAudio } from "./desktop-screen-audio.mjs";
 
 const bundle = realpathSync(process.argv[2] ?? "dist/KOWRK Swift.app");
 const peerBundle = process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE
   ? realpathSync(process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE) : undefined;
 const screenShareOnly = process.env.KOWRK_UI_SCREEN_SHARE_ONLY === "1";
+const screenAudioOnly = process.env.KOWRK_UI_SCREEN_AUDIO_ONLY === "1";
 if (screenShareOnly) assert.ok(peerBundle, "Screen sharing needs a second local client");
 function pids(app = bundle) {
   const executable = join(app, "Contents/MacOS/KOWRKDesktop");
@@ -75,6 +77,7 @@ const gdURL = `http://127.0.0.1:${gd.address().port}`;
 const binary = resolve(process.env.KOWRK_TEST_BINARY ?? "target/debug/kowrk");
 const callsOnly = process.env.KOWRK_UI_CALLS_ONLY === "1";
 const livekit = process.env.KOWRK_UI_LIVEKIT_URL;
+if (screenAudioOnly) assert.ok(livekit, "A local LiveKit instance is required for the screen audio test");
 const peerGD = peerBundle ? createServer(identityHandler(peerAccount)) : null;
 if (peerGD) {
   assert.ok(livekit, "Two-client handoff requires a local LiveKit");
@@ -128,6 +131,10 @@ function press(label, window = "workspace", target = pid) {
 function hasButton(window, label, target = pid) {
   return spawnSync(ax, [String(target), window, label], { timeout: 5000 }).status === 0;
 }
+function buttonSize(label, target = pid) {
+  return execFileSync(ax, [String(target), "workspace", label, "size"],
+    { encoding: "utf8", timeout: 5000 }).trim().split(/\s+/).map(Number);
+}
 const snapshot = (target = pid) => appUI(`try
 if exists window "KOWRK" then return entire contents of window "KOWRK"
 on error number -1728
@@ -139,6 +146,7 @@ async function openSettings(target = pid) {
   press("Настройки · ⌘,", "workspace", target);
   await waitFor("Settings did not open inside the workspace", () => settingsVisible(target));
   assert.equal(Number(appUI("count windows", target)), 1, "Settings must stay in the main window");
+  assert.equal(buttonSize("Основные", target)[1], 44, "Settings navigation must have a 44-point target");
 }
 function sessionPath(origin) {
   const file = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Sessions",
@@ -203,7 +211,35 @@ async function checkScreenShareOptions() {
   const peerHasButton = label => hasButton("workspace", label, peerPID);
   const enabled = label =>
     spawnSync(ax, [String(peerPID), "workspace", label, "enabled"], { timeout: 5000 }).status === 0;
+  const sizeOf = label => buttonSize(label, peerPID);
+  const topOf = id => Number(execFileSync(ax, [String(peerPID), "workspace", id, "top-inset"],
+    { encoding: "utf8", timeout: 5000 }).trim());
   await waitFor("Screen share control did not become available", () => enabled("Показать экран"));
+  const statusRow = topOf("call-participants");
+  assert.ok(Math.abs(statusRow - topOf("call-duration")) <= 2, "Participant count and timer must share a row");
+  assert.ok(Math.abs(statusRow - topOf("call-network")) <= 2, "Participant count and network must share a row");
+  for (const label of ["К чатам", "Открыть чат"]) {
+    assert.equal(sizeOf(label)[1], 44, `Call navigation button must have a 44-point target: ${label}`);
+  }
+  pressOnPeer("Открыть чат");
+  await waitFor("In-call chat did not open", () => enabled("Свернуть чат"));
+  pressOnPeer("Свернуть чат");
+  await waitFor("In-call chat did not close", () => enabled("Открыть чат"));
+  pressOnPeer("К чатам");
+  await waitFor("Could not return to chats during a call", () => enabled("Вернуться к звонку"));
+  pressOnPeer("Вернуться к звонку");
+  await waitFor("Could not reopen the call from chat", () => enabled("Показать экран"));
+  const dockButtons = [
+    peerHasButton("Выключить микрофон") ? "Выключить микрофон" : "Включить микрофон",
+    "Включить камеру", "Показать экран", "call-recording-toggle",
+    "Настройки звука", "Перенести на iPhone", "Выйти из звонка",
+  ];
+  for (const label of dockButtons) {
+    assert.deepEqual(sizeOf(label), [44, 44], `Call dock button must have a 44-point square target: ${label}`);
+  }
+  pressOnPeer("Настройки звука");
+  await waitFor("Dock audio settings did not open", () => enabled("Закрыть настройки звука"));
+  pressOnPeer("Закрыть настройки звука");
   if (peerHasButton("Выключить микрофон")) {
     pressOnPeer("Выключить микрофон");
     await waitFor("Microphone did not mute", () => enabled("Включить микрофон"));
@@ -235,21 +271,26 @@ async function twoClientDiagnostics(peerToken) {
     await waitFor("Recipient chat window did not close", () => snapshot() === "");
   }
   appUI("set frontmost to true", peerPID);
-  press("Позвонить", "workspace", peerPID);
+  try {
+    press("Позвонить", "workspace", peerPID);
+  } catch (error) {
+    // AX can return kAXErrorCannotComplete while the app enters the ringing state.
+    if (!error.stderr?.toString().includes("AXPress failed: -25204")) throw error;
+  }
   await waitFor("Caller did not enter ringing state", () => snapshot(peerPID).includes("Вызов…"));
   await waitFor("Server did not accept ring", () => logs.includes("POST /v1/conversations/{id}/ring 200"));
   await waitFor("Recipient did not show incoming call window", () => hasButton(peek, "Ответить"));
   assert.ok(hasButton(peek, "С видео") && hasButton(peek, "Отклонить"));
   press("Ответить", peek);
+  await waitFor("Both native call clients did not connect", () => roomReady(pid) && roomReady(peerPID), 80);
   if (screenShareOnly) {
     await checkScreenShareOptions();
-    return;
   }
-  await waitFor("Both native call clients did not connect", () => roomReady(pid) && roomReady(peerPID), 80);
   press("Выйти из звонка", "workspace", peerPID);
   await waitFor("Call did not end on either client", () =>
     hasButton("workspace", "Позвонить") && hasButton("workspace", "Позвонить", peerPID));
   console.log("Incoming call: recipient window and all actions visible; two native clients connected and ended");
+  if (screenShareOnly) return;
 
   await openSettings(peerPID);
   const peerSettings = "workspace";
@@ -387,7 +428,7 @@ try {
   const scope = `${origin}#${owner.user.id}`;
   outboxPath = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Outbox",
     createHash("sha256").update(scope).digest("hex"));
-  if (outboxOnly || screenShareOnly) {
+  if (outboxOnly || screenShareOnly || screenAudioOnly) {
     // Keep chat tests independent of the system-wide custom-scheme sign-in callback.
     await saveFixtureSession(origin, owner.token);
   }
@@ -397,7 +438,7 @@ try {
     outboxFixture = item;
   }
   pid = await launch(bundle, gdURL, outboxSuffix);
-  if (!outboxOnly && !screenShareOnly) {
+  if (!outboxOnly && !screenShareOnly && !screenAudioOnly) {
     await waitFor("Sign-in screen did not open", () => snapshot().includes("Рабочая площадка команды"));
     if (authOnly) {
       assert.equal(browserStarts, 0, "Auth must stay closed until the user signs in");
@@ -412,8 +453,23 @@ try {
   await waitFor("Fixture account did not sign in", () => snapshot().includes("На связи"), 150);
   await waitFor("Direct chat did not show the attachment", () => snapshot().includes("preview-fixture.txt"));
   assert.ok(!snapshot().includes("Общий чат"));
+  for (const label of ["Новый чат", "Настройки · ⌘,", "Позвонить", "Прикрепить файл"]) {
+    assert.equal(buttonSize(label)[1], 44, `Workspace controls must have a 44-point target: ${label}`);
+  }
 
   if (outboxOnly) {
+    const newChatVisible = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
+    press("Новый чат");
+    await waitFor("New chat did not open from the sidebar", newChatVisible);
+    escape();
+    await waitFor("Escape did not close the new chat sheet", () => !newChatVisible());
+    execFileSync(ax, [String(pid), "workspace", "sidebar-search-field", "set-value", "no matching chat fixture"],
+      { timeout: 5000 });
+    await waitFor("Sidebar search did not filter the chat list", () => snapshot().includes("Ничего не найдено"));
+    press("Очистить поиск");
+    await waitFor("Clearing sidebar search did not restore the chat list", () =>
+      !hasButton("workspace", "Очистить поиск") && !snapshot().includes("Ничего не найдено"));
+    escape();
     const text = "Keychain recovery message";
     const composer = (action, ...args) =>
       execFileSync(ax, [String(pid), "workspace", "chat-composer-field", action, ...args], { encoding: "utf8", timeout: 5000 }).trim();
@@ -432,8 +488,8 @@ try {
       return response.ok && (await response.json()).some(item => item.text === newest);
     });
     await waitFor("The filled history did not appear", () =>
-      snapshot().includes("History fixture 23") || hasButton("workspace", "К последнему сообщению"));
-    if (hasButton("workspace", "К последнему сообщению")) press("К последнему сообщению");
+      snapshot().includes("History fixture 23") || hasButton("workspace", "chat-jump-to-latest"));
+    if (hasButton("workspace", "chat-jump-to-latest")) press("chat-jump-to-latest");
     await waitFor("The filled history did not reach the bottom", () => snapshot().includes("History fixture 23"));
     const scrollBar = 'scroll bar 1 of scroll area 1 of group 2 of splitter group 1 of group 1 of window "KOWRK"';
     const scrollOffset = () => Number.parseFloat(appUI(`get value of ${scrollBar}`));
@@ -444,15 +500,16 @@ try {
     await waitFor("Fast scrolling did not reach earlier messages", () =>
       scrollOffset() < 0.25);
     await waitFor("Jump to latest did not appear after scrolling up", () =>
-      hasButton("workspace", "К последнему сообщению"));
-    press("К последнему сообщению");
+      hasButton("workspace", "chat-jump-to-latest"));
+    press("chat-jump-to-latest");
     await waitFor("Jump to latest did not restore the end of the history", () =>
-      !hasButton("workspace", "К последнему сообщению") && scrollOffset() >= 0.99);
-    press("Поиск в чате · ⌘F");
+      !hasButton("workspace", "chat-jump-to-latest") && scrollOffset() >= 0.99);
+    press("chat-search-toggle");
     await waitFor("Chat search did not open", () => hasButton("workspace", "Закрыть поиск"));
     escape();
-    await waitFor("Escape did not close chat search", () => !hasButton("workspace", "Закрыть поиск"));
-    press("Поиск в чате · ⌘F");
+    await waitFor("Escape did not close chat search", () =>
+      !hasButton("workspace", "Закрыть поиск") && hasButton("workspace", "chat-search-toggle"));
+    press("chat-search-toggle");
     const setSearch = query =>
       execFileSync(ax, [String(pid), "workspace", "chat-search-field", "set-value", query], { timeout: 5000 });
     await waitFor("Search button did not expose a focusable field", () => {
@@ -473,7 +530,9 @@ try {
       return value.includes("👍") && value.replace("👍", "") === text;
     });
     const headerInset = Number(execFileSync(ax, [String(pid), "workspace", "Позвонить", "top-inset"], { encoding: "utf8" }));
-    assert.ok(headerInset >= 24 && headerInset < 36, `Chat header should have a small top gap (call button inset ${headerInset})`);
+    const headerCenter = headerInset + buttonSize("Позвонить")[1] / 2;
+    assert.ok(headerCenter >= 30 && headerCenter < 48,
+      `Chat toolbar must stay near the top edge (call button center ${headerCenter})`);
     const windowButton = role => appUI(`exists (first button of window "KOWRK" whose subrole is "${role}")`) === "true";
     assert.ok(windowButton("AXCloseButton"), "Missing the native close button");
     assert.ok(windowButton("AXMinimizeButton"), "Missing the native minimize button");
@@ -612,6 +671,9 @@ try {
     await assert.rejects(readFile(storedSession), { code: "ENOENT" });
     assert.equal(browserStarts, 2);
     console.log("Auth UI: restored on relaunch, stayed signed out after explicit exit, and removed a revoked session");
+  } else if (screenAudioOnly) {
+    await verifyScreenAudio({ data, chat, peer, post, press, hasButton, snapshot, waitFor,
+      enabled: label => spawnSync(ax, [String(pid), "workspace", label, "enabled"], { timeout: 5000 }).status === 0 });
   } else if (peerBundle) {
     if (screenShareOnly || process.env.KOWRK_UI_DIAGNOSTICS === "1") {
       await twoClientDiagnostics(screenShareOnly ? peer.token : undefined);

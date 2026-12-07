@@ -75,10 +75,12 @@ case "$mode" in
     init)
         test ! -e "$control/active"
         printf 'KOWRK_IMAGE_BLUE=%s\nKOWRK_IMAGE_GREEN=%s\n' "$image" "$image" > "$dir/images.env"
-        save_slot blue
+        compose config -q
         publish_route blue
         compose up -d --no-deps --wait --wait-timeout 90 api-blue legacy edge
         await_edge blue
+        compose kill -s SIGUSR2 api-blue
+        save_slot blue
         echo 'Initial API: blue (switch the external tunnel to the edge port once)'
         ;;
     update)

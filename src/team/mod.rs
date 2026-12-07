@@ -794,6 +794,16 @@ struct Page {
 #[derive(Deserialize)]
 struct Search {
     q: String,
+    #[serde(default)]
+    scope: SearchScope,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchScope {
+    #[default]
+    All,
+    Direct,
 }
 
 async fn search(
@@ -802,7 +812,11 @@ async fn search(
     Query(body): Query<Search>,
 ) -> ApiResult<Json<Vec<StoredMessage>>> {
     team.db
-        .run(move |conn| db::search(conn, &auth.user.id, &body.q))
+        .search(
+            auth.user.id,
+            body.q,
+            matches!(body.scope, SearchScope::Direct),
+        )
         .await
         .map(Json)
 }

@@ -138,12 +138,17 @@ struct WorkspaceView: View {
                     if let room = store.call.room {
                         WorkspaceCallStatus(room: room, call: store.call)
                     }
-                    Button("Вернуться к звонку") { store.call.showsStage = true }
-                    Button("Завершить звонок", systemImage: "phone.down.fill", action: store.call.leave)
-                        .labelStyle(.iconOnly)
-                        .tint(.red)
+                    WorkspaceActionBar {
+                        Button("Вернуться к звонку") { store.call.showsStage = true }
+                        Button("Завершить звонок", systemImage: "phone.down.fill", action: store.call.leave)
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.red)
+                            .help("Завершить звонок")
+                    }
+                    .buttonStyle(WorkspaceActionButtonStyle())
                 }
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
                 Divider()
             }
             conversations
@@ -155,18 +160,37 @@ struct WorkspaceView: View {
             ConversationSidebar(store: store, search: $search, searchFocused: $searchFocused) { choosingPerson = true }
                 .frame(minWidth: 290, maxWidth: 380, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .top)
+                .anchorPreference(key: ChatPaneBounds.self, value: .bounds) { [.sidebar: $0] }
             Group {
                 if let chat = store.activeChat {
                     ConversationView(chat: chat, store: store)
                         .id(chat.id)
                 } else {
-                    ContentUnavailableView("Выберите диалог", systemImage: "bubble.left.and.bubble.right")
+                    WorkspaceStateLabel(title: "Выберите диалог", symbol: "bubble.left.and.bubble.right")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
             // HSplitView reserves the title bar independently for each pane.
             .ignoresSafeArea(.container, edges: .top)
+            .anchorPreference(key: ChatPaneBounds.self, value: .bounds) { [.conversation: $0] }
+        }
+        // Cover the native divider's stroke and keep its resize hit area.
+        .overlayPreferenceValue(ChatPaneBounds.self) { bounds in
+            GeometryReader { geometry in
+                if let sidebar = bounds[.sidebar], let conversation = bounds[.conversation] {
+                    let leading = geometry[sidebar].maxX
+                    let trailing = geometry[conversation].minX
+                    if trailing > leading {
+                        Rectangle()
+                            .fill(WorkspaceTheme.background)
+                            .frame(width: trailing - leading)
+                            .offset(x: leading)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.searchConversations) { searchFocused = true }
@@ -204,14 +228,26 @@ struct WorkspaceView: View {
                 }
                 Button("Отменить", action: store.cancelLogin).workspaceGlassButton()
             } else {
-                Button("Войти через gdmuz.com", systemImage: "arrow.up.right", action: store.login)
-                    .buttonStyle(WorkspacePrimaryButton())
-                    .keyboardShortcut(.defaultAction)
+                WorkspaceActionBar {
+                    Button("Войти через gdmuz.com", systemImage: "arrow.up.right", action: store.login)
+                        .foregroundStyle(WorkspaceTheme.accent)
+                        .keyboardShortcut(.defaultAction)
+                }
+                .buttonStyle(WorkspaceActionButtonStyle())
             }
         }
         .padding(28)
         .frame(width: 370, alignment: .leading)
-        .workspacePanel()
+        .workspaceGlass(in: .rect(cornerRadius: WorkspaceTheme.chatPanelRadius))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ChatPaneBounds: PreferenceKey {
+    enum Pane { case sidebar, conversation }
+    static let defaultValue: [Pane: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [Pane: Anchor<CGRect>], nextValue: () -> [Pane: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
     }
 }

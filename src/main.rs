@@ -276,7 +276,11 @@ async fn main() -> anyhow::Result<()> {
     );
     let standby = if let Ok(file) = std::env::var("KOWRK_ACTIVE_SLOT_FILE") {
         let slot = std::env::var("KOWRK_SLOT")?;
-        std::fs::read_to_string(file)?.trim() != slot
+        match std::fs::read_to_string(file) {
+            Ok(active) => active.trim() != slot,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(error.into()),
+        }
     } else {
         std::env::var("KOWRK_STANDBY").is_ok_and(|value| value == "1")
     };

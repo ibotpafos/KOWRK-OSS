@@ -291,7 +291,9 @@ impl Client {
     }
     pub async fn search(&self, token: &str, query: &str) -> Result<Vec<ChatMessage>> {
         let mut url = self.endpoint("/v1/search")?;
-        url.query_pairs_mut().append_pair("q", query);
+        url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("scope", "direct");
         decode(
             self.http
                 .get(url)
