@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Продолжить звонок KOWRK</title>
+<style>
+  :root { color-scheme: dark; font: 17px system-ui, sans-serif; background: #101012; color: #f5f5f5 }
+  body { min-height: 100dvh; margin: 0; display: grid; place-items: center }
+  main { max-width: 24rem; padding: 2rem; text-align: center }
+  p { color: #bababe }
+  button { margin: .25rem; min-height: 44px; padding: .65rem 1rem; border: 0; border-radius: 1.5rem; font: inherit }
+  #key { display: block; box-sizing: border-box; width: 100%; min-height: 44px; padding: .5rem; margin: .5rem 0; font: inherit }
+  #join { background: #ff8879; color: #161014; font-weight: 650 }
+</style>
+<main>
+  <h1>Звонок KOWRK</h1>
+  <p id="status" role="status">Разрешите Safari использовать микрофон. Mac отключится после подключения iPhone.</p>
+  <div id="protected" hidden>
+    <label for="key">Общий код звонка K1-…</label>
+    <input id="key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
+  </div>
+  <button id="join" disabled>Продолжить звонок</button>
+  <button id="mute" hidden>Выключить микрофон</button>
+  <button id="leave" hidden>Выйти из звонка</button>
+  <button id="share" hidden>На Mac через AirDrop</button>
+  <button id="audio" hidden>Включить звук</button>
+  <p id="return-tip" hidden>На Mac выберите значок Handoff в Dock или AirDrop в меню «Поделиться».</p>
+  <p><a href="/mobile">Звонки KOWRK в Safari</a></p>
+  <noscript>Чтобы продолжить звонок, включите JavaScript в Safari.</noscript>
+</main>
+<script defer src="https://cdn.jsdelivr.net/npm/livekit-client@2.25.0/dist/livekit-client.umd.js"
+        integrity="sha384-eouj+XYEvNyK57uIXG6Mm8ezzAFObb0/f4uMNWsZdQT2cghns/Mvq7QWCnzv6T/B" crossorigin="anonymous"></script>
+<script defer src="/call-handoff.js"></script>
+</html>

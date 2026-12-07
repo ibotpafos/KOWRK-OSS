@@ -1,0 +1,235 @@
+import AppKit
+import SwiftUI
+
+enum WorkspaceAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: "Системная"
+        case .light: "Светлая"
+        case .dark: "Тёмная"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+struct WorkspaceSettingsView: View {
+    private enum Category: String, CaseIterable {
+        case general = "Основные"
+        case calls = "Звонки"
+        case members = "Участники"
+        case diagnostics = "Диагностика"
+        case account = "Аккаунт"
+
+        var icon: String {
+            switch self {
+            case .general: "slider.horizontal.3"
+            case .calls: "phone"
+            case .members: "person.2"
+            case .diagnostics: "stethoscope"
+            case .account: "person.crop.circle"
+            }
+        }
+    }
+
+    let store: WorkspaceStore
+    @Binding var appearance: WorkspaceAppearance
+    @Bindable var sounds: WorkspaceCallSounds
+    @AppStorage("sendWithEnter") private var sendWithEnter = true
+    @AppStorage(ChatNotification.soundsKey) private var chatSoundsEnabled = true
+    @AppStorage("screenShare60FPS") private var screenShare60FPS = false
+    @AppStorage(WorkspaceCallNotes.automaticKey) private var automaticCallNotes = false
+    @State private var invite = ""
+    @State private var category = Category.general
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button("Назад", systemImage: "chevron.left") { store.showsSettings = false }
+                    .workspaceGlassButton()
+                    .disabled(store.signingOut)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Назад · Esc")
+                Text("Настройки")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+            }
+            .padding(.bottom, 14)
+
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 4) {
+                    ForEach(Category.allCases, id: \.self) { item in
+                        Button {
+                            category = item
+                        } label: {
+                            Label(item.rawValue, systemImage: item.icon)
+                                .font(.callout.weight(category == item ? .semibold : .regular))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(category == item ? WorkspaceTheme.accent.opacity(0.14) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(category == item ? .isSelected : [])
+                    }
+                }
+                .padding(8)
+                .frame(width: 174)
+                .workspacePanel()
+                .accessibilityElement(children: .contain)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(category.rawValue)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(WorkspaceTheme.inset)
+                    Divider()
+                    settingsForm
+                        .id(category)
+                }
+                .workspacePanel()
+                .clipShape(RoundedRectangle(cornerRadius: WorkspaceTheme.radius))
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 940, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: store.user?.id) { store.loadMembers() }
+    }
+
+    private var settingsForm: some View {
+        Form {
+            switch category {
+            case .general:
+                Section("Внешний вид") {
+                    Picker("Оформление", selection: $appearance) {
+                        ForEach(WorkspaceAppearance.allCases, id: \.self) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                }
+                Section("Сообщения") {
+                    Toggle("Отправлять по Enter", isOn: $sendWithEnter)
+                        .help("Если выключено, Enter переносит строку, а ⌘Enter отправляет сообщение")
+                    Toggle("Звуки сообщений", isOn: $chatSoundsEnabled)
+                }
+            case .calls:
+                callSettings
+            case .members:
+                members
+            case .diagnostics:
+                DiagnosticsSettings(store: store)
+            case .account:
+                if let user = store.user {
+                    LabeledContent("Вы вошли как", value: user.name)
+                    Button("Выйти из аккаунта", role: .destructive, action: store.signOut)
+                        .disabled(store.signingOut)
+                } else {
+                    Text("Войдите в рабочую площадку, чтобы управлять аккаунтом.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder private var callSettings: some View {
+        Section("Сигналы") {
+            Toggle("Звук входящего и исходящего вызова", isOn: $sounds.ringEnabled)
+            Toggle("Звуки подключения и завершения", isOn: $sounds.effectsEnabled)
+            Slider(value: $sounds.volume, in: 0...1, step: 0.05) {
+                Text("Громкость сигналов")
+            }
+            .accessibilityValue(sounds.volume.formatted(.percent))
+            .help("Громкость собеседника можно настроить ниже")
+            Menu("Прослушать сигнал", systemImage: "speaker.wave.2") {
+                ForEach(WorkspaceCallSounds.Cue.allCases) { cue in
+                    Button(cue.title) { sounds.preview(cue) }
+                }
+            }
+            .disabled(sounds.volume == 0)
+        }
+        Section("Устройства и микрофон") {
+            CallAudioControls(call: store.call)
+        }
+        Section("Демонстрация экрана") {
+            Toggle("Показывать экран с частотой до 60 кадр/с", isOn: $screenShare60FPS)
+                .help("Применяется при следующем показе экрана. По умолчанию до 30 кадр/с.")
+        }
+        Section("Запись и итоги звонков") {
+            Toggle("Автоматически записывать рабочие звонки", isOn: $automaticCallNotes)
+            Text("Включайте, только если все участники согласны на запись. Индикатор виден только на этом Mac. Применяется со следующего звонка.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Открыть папку локальных записей") {
+                let root = CallNotesCapture.defaultRoot
+                do {
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                    NSWorkspace.shared.open(root)
+                } catch {
+                    store.notice = "Не удалось открыть папку локальных записей."
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var members: some View {
+        if store.membersAllowed {
+            Section("Доступ к рабочей площадке") {
+                HStack(spacing: 8) {
+                    TextField("email@example.com", text: $invite)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { store.invite(invite); invite = "" }
+                    Button("Пригласить") {
+                        store.invite(invite)
+                        invite = ""
+                    }
+                    .disabled(invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                ForEach(store.members) { member in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(member.name).lineLimit(1)
+                            Text(member.email).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        if !member.enabled {
+                            Text("Закрыт").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Закрыть доступ", role: .destructive) { store.revoke(member.email) }
+                            .disabled(!member.enabled)
+                            .help("Закрыть доступ к рабочей площадке")
+                    }
+                }
+                if let error = store.membersError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                    Button("Повторить", action: store.loadMembers)
+                }
+            }
+        } else if store.membersBusy {
+            ProgressView("Загружаем участников…").controlSize(.small)
+        } else if let error = store.membersError {
+            Text(error).foregroundStyle(.secondary)
+            Button("Повторить", action: store.loadMembers)
+        } else if store.user == nil {
+            Text("Войдите в рабочую площадку, чтобы управлять участниками.")
+                .foregroundStyle(.secondary)
+        } else {
+            Text("Приглашать участников может владелец рабочей площадки.")
+                .foregroundStyle(.secondary)
+        }
+    }
+}

@@ -1,0 +1,8 @@
+/target/
+/.env
+/native/target/
+/dist/
+/desktop/.build/
+/.worktrees/
+.DS_Store
+__pycache__/

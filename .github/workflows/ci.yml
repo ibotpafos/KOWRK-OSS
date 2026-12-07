@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo fmt --check
+      - run: cargo clippy --locked
+      - run: cargo build --locked
+      - run: cargo test --locked
+      - run: node --test tests/workspace.mjs
+      - run: node --test tests/screen-state.mjs tests/browser-call-handoff.mjs tests/mobile-calls.mjs
+
+  signaling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build --locked
+      - run: |
+          KOWRK_DATA_DIR="$(mktemp -d)" LISTEN_ADDR=127.0.0.1:18080 ./target/debug/kowrk &
+          for _ in $(seq 1 50); do
+            curl -sf http://127.0.0.1:18080/healthz && break
+            sleep 0.2
+          done
+          TEST_URL=http://127.0.0.1:18080 node --test tests/signaling.mjs
+
+  desktop:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.95.0
+      - run: ./script/build_and_run.sh --swift-build-only
+      - run: python3 tests/desktop-layout.py
+      - run: cargo test --locked --manifest-path native/Cargo.toml
+      - run: |
+          for test in tests/desktop-*.swift; do
+            # The accessibility CLI is built separately by desktop-ui.mjs.
+            if [ "$test" = tests/desktop-ui-ax.swift ]; then continue; fi
+            swiftc -O "$test" desktop/Sources/KOWRKDesktop/Models/*.swift \
+              desktop/Sources/KOWRKDesktop/Support/WorkspacePeekPlacement.swift \
+              desktop/Sources/KOWRKDesktop/Services/VoiceTranscriber.swift \
+              desktop/Sources/KOWRKDesktop/Services/CallNotes.swift -o /tmp/desktop-test
+            /tmp/desktop-test
+          done

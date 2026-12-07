@@ -1,0 +1,120 @@
+import SwiftUI
+
+struct ChatHeader: View {
+    let chat: Conversation
+    let presence: Presence?
+    @Binding var query: String
+    let refresh: () -> Void
+    let latest: () -> Void
+    let callEnabled: Bool
+    let placeCall: (Bool) -> Void
+    let protectedCall: () -> Void
+    let sendCallLink: () -> Void
+    let copyCallLink: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsSearch = false
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                HStack(spacing: 9) {
+                    WorkspaceAvatar(name: chat.title, team: chat.isTeam, size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(chat.title).font(.headline).lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        subtitle
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 46)
+                .workspaceGlass(in: Capsule())
+
+                Spacer(minLength: 0)
+                    .frame(height: 46)
+                    .contentShape(Rectangle())
+                    .gesture(WindowDragGesture())
+                    .allowsWindowActivationEvents(true)
+
+                HStack(spacing: 12) {
+                    Group {
+                        Button("Позвонить", systemImage: "phone") { placeCall(false) }.help("Позвонить")
+                        Button("Видеозвонок", systemImage: "video") { placeCall(true) }.help("Видеозвонок")
+                    }
+                    .disabled(!callEnabled)
+                    Button("Поиск в чате", systemImage: "magnifyingglass", action: toggleSearch)
+                        .keyboardShortcut("f")
+                        .help("Поиск в чате · ⌘F")
+                    Menu("Действия чата", systemImage: "ellipsis") {
+                        Button("Отправить ссылку на звонок", systemImage: "paperplane", action: sendCallLink)
+                        Button("Защищённый звонок…", systemImage: "lock.shield", action: protectedCall)
+                            .disabled(!callEnabled)
+                        Button("Скопировать ссылку на звонок", systemImage: "link", action: copyCallLink)
+                        Divider()
+                        Button("Обновить историю", systemImage: "arrow.clockwise", action: refresh)
+                        Button("К последнему сообщению", systemImage: "arrow.down", action: latest)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .frame(height: 46)
+                .workspaceGlass(in: Capsule(), interactive: true)
+                .layoutPriority(1)
+            }
+
+            if showsSearch {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Поиск в загруженных сообщениях", text: $query)
+                        .textFieldStyle(.plain)
+                        .accessibilityIdentifier("chat-search-field")
+                        .focused($searching)
+                        .defaultFocus($searching, true)
+                        .onExitCommand(perform: toggleSearch)
+                    Button("Закрыть поиск", systemImage: "xmark", action: toggleSearch)
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .workspaceGlass(in: Capsule(), interactive: true)
+                .transition(.opacity.combined(with: .offset(y: -5)))
+            }
+        }
+        .workspaceGlassGroup()
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: showsSearch)
+        .padding(.horizontal, WorkspaceTheme.chatInset)
+        .padding(.top, 10)
+        .padding(.bottom, 5)
+    }
+
+    @ViewBuilder private var subtitle: some View {
+        if chat.call_active {
+            Text("Идёт звонок").foregroundStyle(WorkspaceTheme.online)
+        } else if let presence {
+            if presence.online {
+                Text("В сети").foregroundStyle(WorkspaceTheme.online)
+            } else if let lastSeen = presence.lastSeen {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let format = Date.RelativeFormatStyle(presentation: .named, locale: Locale(identifier: "ru_RU"))
+                    Text(context.date.timeIntervalSince(lastSeen) < 60 ? "Был(а) в сети только что" :
+                        "Был(а) в сети \(lastSeen.formatted(format))")
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Text("Не в сети").foregroundStyle(.secondary)
+            }
+        } else {
+            Text(chat.isTeam ? "Командный чат" : "Личная переписка").foregroundStyle(.secondary)
+        }
+    }
+
+    private func toggleSearch() {
+        showsSearch.toggle()
+        if showsSearch { searching = true } else { query = "" }
+    }
+}

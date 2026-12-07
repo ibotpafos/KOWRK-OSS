@@ -1,0 +1,5 @@
+KOWRK
+Copyright 2026 KOWRK contributors
+
+This product includes a modified worker from the LiveKit JavaScript SDK.
+The worker's license is provided in web/vendor/livekit-LICENSE.

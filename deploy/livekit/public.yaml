@@ -1,0 +1,19 @@
+port: 7880
+bind_addresses: [127.0.0.1]
+rtc:
+  node_ip: "PUBLIC_IP"
+  use_external_ip: false
+  tcp_port: 7881
+  udp_port: 7882
+  turn_servers:
+    - host: "TURN_HOST"
+      port: TURN_PORT
+      protocol: "TURN_PROTOCOL"
+      secret_file: /run/secrets/turn_secret
+      ttl: 300
+room:
+  auto_create: false
+  empty_timeout: 30
+  departure_timeout: 30
+logging:
+  level: info

@@ -1,0 +1,417 @@
+import AppKit
+import CoreImage.CIFilterBuiltins
+import LiveKit
+import SwiftUI
+
+struct WorkspaceCallPanel: View {
+    let store: WorkspaceStore
+    let chat: Conversation?
+    private var call: WorkspaceCall { store.call }
+
+    var body: some View {
+        Group {
+            if let room = call.room {
+                ConnectedCallPanel(room: room, store: store, chat: chat)
+            } else {
+                VStack(spacing: 12) {
+                    WorkspaceAvatar(name: chat?.title ?? "KOWRK", size: 72)
+                    Text(chat?.title ?? "Звонок").font(.title2.bold())
+                    Text(store.waitingForAnswer ? "Вызов…" : "Подключение…").foregroundStyle(.secondary)
+                    Button("К чатам", systemImage: "chevron.left") { call.showsStage = false }
+                    Button("Отменить звонок", systemImage: "phone.down.fill", action: call.leave)
+                        .keyboardShortcut(.cancelAction)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct TransferQRCode: View {
+    let url: URL
+    @State private var image: CGImage?
+    @State private var failed = false
+    private static let context = CIContext()
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .interpolation(.none)
+                    .padding(12)
+                    .background(.white)
+                    .accessibilityLabel("QR-код переноса")
+            } else if failed {
+                Text("QR-код недоступен").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            let filter = CIFilter.qrCodeGenerator()
+            filter.message = Data(url.absoluteString.utf8)
+            if let output = filter.outputImage?.transformed(by: .init(scaleX: 4, y: 4)) {
+                image = Self.context.createCGImage(output, from: output.extent)
+            }
+            failed = image == nil
+        }
+    }
+}
+
+private struct ConnectedCallPanel: View {
+    @ObservedObject var room: Room
+    let store: WorkspaceStore
+    let chat: Conversation?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsChat = false
+    @State private var showsAudio = false
+    @State private var showsScreenShareOptions = false
+    @State private var confirmsRecording = false
+    @State private var confirmsPausing = false
+    @State private var showsPhoneTransfer = false
+    @State private var renderingScreen = false
+    private var call: WorkspaceCall { store.call }
+    private var title: String { chat?.title ?? "Звонок" }
+
+    private var remoteVideo: [TrackPublication] {
+        room.remoteParticipants.values.flatMap(\.videoTracks)
+            .filter { !$0.isMuted && $0.track is VideoTrack }
+            .sorted { $0.sid.stringValue < $1.sid.stringValue }
+    }
+
+    private var screen: TrackPublication? {
+        remoteVideo.first { $0.source == .screenShareVideo }
+    }
+
+    var body: some View {
+        ZStack {
+            videoStage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .top)
+
+            VStack(spacing: 8) {
+                callHeader
+                let previews = screen == nil ? localCameras : remoteCameras + localCameras
+                if !previews.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(previews, id: \.sid) { camera in
+                            cameraTile(camera)
+                                .frame(maxWidth: 120)
+                        }
+                    }
+                    .frame(height: 68)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                Spacer(minLength: 0)
+                callControls
+            }
+            .padding(12)
+        }
+        .overlay {
+            if showsChat, let chat {
+                GeometryReader { bounds in
+                    ConversationView(chat: chat, store: store, hidePanel: toggleChat)
+                        .frame(width: min(370, bounds.size.width * 0.44),
+                               height: min(420, max(1, bounds.size.height - 194)))
+                        .clipShape(.rect(cornerRadius: 18))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 18)
+                                .strokeBorder(WorkspaceTheme.hairline)
+                                .allowsHitTesting(false)
+                        }
+                        .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
+                        .padding(.trailing, 12)
+                        .padding(.bottom, 72)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+                .transition(.opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: showsChat)
+        .alert("Записать звук звонка?", isPresented: $confirmsRecording) {
+            Button("Записать", action: call.startRecording)
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Начинайте запись только если все участники согласны. Звук останется на этом Mac.")
+        }
+        .alert("Поставить запись на паузу?", isPresented: $confirmsPausing) {
+            Button("Продолжить запись", role: .cancel) {}
+            Button("Пауза записи", role: .destructive, action: call.notes.pause)
+        } message: {
+            Text("Звонок не прервётся, но разговор на паузе не попадёт в расшифровку.")
+        }
+        .onExitCommand {
+            if showsAudio { showsAudio = false }
+            else if showsChat { toggleChat() }
+        }
+    }
+
+    private var callHeader: some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).lineLimit(1)
+                if call.encrypted {
+                    Label(call.verifiedRemoteMedia ? "Поток собеседника расшифрован" : "Сквозное шифрование",
+                          systemImage: "lock.shield")
+                        .accessibilityIdentifier("encrypted-media-status")
+                    if let warning = call.encryptionWarning {
+                        Text(warning).foregroundStyle(.orange)
+                    }
+                }
+                if room.connectionState == .connected {
+                    Text("В звонке: \(room.remoteParticipants.count + 1)")
+                        .accessibilityIdentifier("call-participants")
+                    if call.sharing {
+                        Label(call.sharingAudio ? "Вы показываете экран со звуком" : "Вы показываете экран",
+                              systemImage: "macwindow")
+                            .foregroundStyle(.secondary)
+                    }
+                    if let name = room.activeSpeakers.first(where: { $0 is RemoteParticipant })?.name {
+                        Text("Говорит \(name)").foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                WorkspaceCallStatus(room: room, call: call)
+            }
+            .font(.caption)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.8), in: .rect(cornerRadius: 12))
+            Spacer()
+            Button("К чатам", systemImage: "chevron.left") { call.showsStage = false }
+                .buttonStyle(.bordered)
+                .background(.black.opacity(0.8), in: .rect(cornerRadius: 8))
+            Button(showsChat ? "Свернуть чат" : "Открыть чат",
+                   systemImage: showsChat ? "bubble.left.fill" : "bubble.left", action: toggleChat)
+                .buttonStyle(.bordered)
+                .background(.black.opacity(0.8), in: .rect(cornerRadius: 8))
+                .disabled(chat == nil)
+        }
+    }
+
+    private func toggleChat() {
+        guard let chat else { return }
+        if !showsChat { store.select(chat.id) }
+        showsChat.toggle()
+    }
+
+    private var callControls: some View {
+        HStack(spacing: 6) {
+            Group {
+                control(call.microphone ? "Выключить микрофон" : "Включить микрофон",
+                        call.microphone ? "mic.fill" : "mic.slash", call.toggleMicrophone)
+                control(call.camera ? "Выключить камеру" : "Включить камеру",
+                        call.camera ? "video.fill" : "video.slash", call.toggleCamera)
+            }
+            .disabled(room.connectionState != .connected || !call.mediaReady)
+            control(call.sharing ? "Остановить показ" : "Показать экран", "macwindow") {
+                if call.sharing { call.stopSharing() } else { showsScreenShareOptions = true }
+            }
+            .popover(isPresented: $showsScreenShareOptions, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("Показать без звука") {
+                        showsScreenShareOptions = false
+                        call.shareScreen(includesAudio: false)
+                    }
+                    Button("Показать со звуком") {
+                        showsScreenShareOptions = false
+                        call.shareScreen(includesAudio: true)
+                    }
+                    .disabled(!call.microphone)
+                    Text(call.microphone ? "При показе окна слышно всё приложение."
+                         : "Для показа со звуком включите микрофон.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Отмена") { showsScreenShareOptions = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(14)
+            }
+            .disabled(!call.mediaReady || (!call.sharing && room.connectionState != .connected))
+            control(call.notes.recording ? "Пауза записи" : (call.notes.isPaused ? "Продолжить запись" : "Записать звук звонка"),
+                    call.notes.recording ? "pause.circle.fill" : "record.circle") {
+                if call.notes.recording { confirmsPausing = true }
+                else if call.notes.isPaused { call.startRecording() }
+                else { confirmsRecording = true }
+            }
+            .tint(call.notes.recording ? .red : nil)
+            .disabled(call.encrypted || !call.notes.recording && (room.connectionState != .connected || call.connectedAt == nil))
+            .help(call.encrypted ? "Защищённый звонок не записывается" : "Запись звука звонка")
+            .accessibilityIdentifier("call-recording-toggle")
+            control(showsAudio ? "Скрыть настройки звука" : "Настройки звука", "speaker.wave.2") {
+                showsAudio.toggle()
+            }
+            .popover(isPresented: $showsAudio, arrowEdge: .top) { audioCard }
+            control("Перенести на iPhone", "iphone") {
+                showsPhoneTransfer = true
+                store.transferCallToPhone()
+            }
+            .disabled(room.connectionState != .connected || call.returningToMac)
+            .popover(isPresented: $showsPhoneTransfer, arrowEdge: .top) { phoneTransferCard }
+            control("Выйти из звонка", "phone.down.fill", call.leave)
+                .tint(.red)
+        }
+        .controlSize(.large)
+        .padding(6)
+        .background(.black.opacity(0.8), in: Capsule())
+    }
+
+    private var phoneTransferCard: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            VStack(spacing: 12) {
+                Text("Перенести звонок на iPhone").font(.headline)
+                if let transfer = call.phoneTransfer, !transfer.isExpired {
+                    if let airDrop = NSSharingService(named: .sendViaAirDrop),
+                       airDrop.canPerform(withItems: [transfer.url]) {
+                        Button("Отправить через AirDrop", systemImage: "airdrop") {
+                            airDrop.perform(withItems: [transfer.url])
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("call-transfer-airdrop")
+                        Text("Выберите iPhone, откройте ссылку в Safari и нажмите «Продолжить звонок».")
+                            .foregroundStyle(.secondary)
+                    }
+                    TransferQRCode(url: transfer.url).id(transfer.url)
+                    Text("Можно также выбрать Handoff на iPhone или отсканировать QR. Mac отключится после подключения микрофона iPhone.")
+                        .foregroundStyle(.secondary)
+                    if call.encrypted {
+                        Text("На iPhone введите тот же общий код K1-… Он не входит в ссылку или QR. Переносится только звук.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Скопировать ссылку переноса") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(transfer.url.absoluteString, forType: .string)
+                    }
+                } else if call.phoneTransferRequest != nil {
+                    ProgressView("Создаём QR-код…")
+                } else {
+                    Text(call.phoneTransferError ?? "QR-код истёк")
+                    Button("Новый QR-код", action: store.transferCallToPhone)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(16)
+            .frame(width: 288)
+        }
+    }
+
+    private var audioCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Звук").font(.headline)
+                Spacer()
+                Button("Закрыть", systemImage: "xmark") { showsAudio = false }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Закрыть настройки звука")
+            }
+            CallAudioControls(call: call)
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private var remoteCameras: [TrackPublication] {
+        remoteVideo.filter { $0.source == .camera }
+    }
+
+    private var localCameras: [TrackPublication] {
+        room.localParticipant.videoTracks.filter { $0.source == .camera && !$0.isMuted && $0.track is VideoTrack }
+    }
+
+    @ViewBuilder private var videoStage: some View {
+        let cameras = remoteCameras
+        if let screen, let track = screen.track as? VideoTrack {
+            SwiftUIVideoView(track, layoutMode: .fit, mirrorMode: .off, isRendering: $renderingScreen)
+                .id(screen.sid)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+                .clipped()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Демонстрация экрана")
+                .accessibilityValue(renderingScreen ? "Видео отображается" : "Ожидание видео")
+        } else if !cameras.isEmpty {
+            GeometryReader { proxy in
+                let columns = cameras.count <= 1 ? 1 : (cameras.count <= 4 ? 2 : 3)
+                let rows = (cameras.count + columns - 1) / columns
+                let rowHeight = max(1, (proxy.size.height - CGFloat(rows - 1) * 8) / CGFloat(rows))
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                    ForEach(cameras, id: \.sid) { camera in
+                        cameraTile(camera).frame(height: rowHeight)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+        } else {
+            VStack(spacing: 14) {
+                WorkspaceAvatar(name: title, size: 76)
+                Text(title).font(.title2.weight(.semibold)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder private func cameraTile(_ camera: TrackPublication) -> some View {
+        if let track = camera.track as? VideoTrack {
+            SwiftUIVideoView(track, layoutMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+                .clipShape(.rect(cornerRadius: 8))
+        }
+    }
+
+    private func control(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: icon, action: action)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.bordered)
+            .help(title)
+    }
+}
+
+struct WorkspaceCallStatus: View {
+    @ObservedObject var room: Room
+    let call: WorkspaceCall
+
+    private var network: (label: String, color: Color) {
+        if call.reconnecting { return ("Переподключение…", .orange) }
+        switch room.connectionState {
+        case .connecting: return ("Подключение…", .secondary)
+        case .reconnecting: return ("Переподключение…", .orange)
+        case .disconnecting, .disconnected:
+            return call.connectedAt == nil ? ("Подключение…", .secondary) : ("Связь потеряна", .red)
+        case .connected:
+            switch room.localParticipant.connectionQuality {
+            case .excellent: return ("Сеть отличная", WorkspaceTheme.online)
+            case .good: return ("Сеть хорошая", WorkspaceTheme.online)
+            case .poor: return ("Сеть слабая", .orange)
+            case .lost: return ("Связь потеряна", .red)
+            case .unknown: return ("Оценка сети…", .secondary)
+            @unknown default: return ("Оценка сети…", .secondary)
+            }
+        @unknown default: return ("Оценка сети…", .secondary)
+        }
+    }
+
+    var body: some View {
+        let network = network
+        HStack(spacing: 10) {
+            if let connectedAt = call.connectedAt {
+                Text(connectedAt, style: .timer)
+                    .monospacedDigit()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Длительность звонка")
+                    .accessibilityValue(Text(connectedAt, style: .timer))
+                    .accessibilityIdentifier("call-duration")
+            }
+            Label(network.label, systemImage: "waveform.path")
+                .foregroundStyle(network.color)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(network.label)
+                .accessibilityIdentifier("call-network")
+        }
+        .font(.caption)
+    }
+}

@@ -1,0 +1,41 @@
+services:
+  kowrk:
+    build: .
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      - KOWRK_DATA_DIR=/var/lib/kowrk
+      - KOWRK_GD_URL
+      - KOWRK_WEB_ORIGIN
+      - KOWRK_OWNER_EMAIL
+      - KOWRK_IDENTITY_SECRET
+      - KOWRK_IDENTITY_SECRET_FILE
+      - LIVEKIT_URL
+      - LIVEKIT_API_URL
+      - LIVEKIT_API_KEY
+      - LIVEKIT_API_SECRET
+      - LIVEKIT_API_SECRET_FILE
+      - TURN_URLS
+      - TURN_SECRET_FILE
+    volumes:
+      - kowrk_data:/var/lib/kowrk
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${KOWRK_SITE:-http://localhost}", "--to", "kowrk:8080"]
+    depends_on:
+      kowrk:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  kowrk_data:
+  caddy_data:
+  caddy_config:

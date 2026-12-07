@@ -1,0 +1,19 @@
+port: 7880
+bind_addresses: [127.0.0.1]
+rtc:
+  node_ip: "PUBLIC_IP"
+  use_external_ip: false
+  tcp_port: 7881
+  udp_port: 7882
+turn:
+  enabled: true
+  bind_addresses: ["PUBLIC_IP"]
+  udp_port: 3479
+  relay_range_start: 49224
+  relay_range_end: 49351
+room:
+  auto_create: false
+  empty_timeout: 30
+  departure_timeout: 30
+logging:
+  level: info

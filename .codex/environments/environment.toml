@@ -1,0 +1,20 @@
+version = 1
+name = "KOWRK"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = "./script/build_and_run.sh --swift"
+
+[[actions]]
+name = "Run Test Client"
+icon = "run"
+command = "./script/build_and_run.sh --swift-test"
+
+[[actions]]
+name = "Run call client"
+icon = "run"
+command = "./script/build_and_run.sh"

@@ -1,0 +1,21 @@
+[Unit]
+Description=KOWRK LiveKit signaling tunnel
+After=network-online.target kowrk-livekit.service
+Wants=network-online.target
+Requires=kowrk-livekit.service
+
+[Service]
+DynamicUser=yes
+LoadCredential=config:/opt/kowrk-livekit/private/tunnel-systemd.yaml
+LoadCredential=tunnel:/opt/kowrk-livekit/private/tunnel.json
+ExecStart=/usr/local/libexec/kowrk/cloudflared tunnel --config %d/config --no-autoupdate run
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

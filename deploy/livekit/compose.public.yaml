@@ -1,0 +1,23 @@
+# Linux public node; existing host tunnel forwards WSS to 127.0.0.1:7880.
+services:
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    network_mode: host
+    command: ["--config", "/etc/livekit.yaml", "--key-file", "/run/secrets/livekit_keys"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ${LIVEKIT_CONFIG_FILE:?prepare livekit.yaml first}
+        target: /etc/livekit.yaml
+        read_only: true
+      - type: bind
+        source: ${LIVEKIT_KEYS_FILE:?prepare keys.yaml first}
+        target: /run/secrets/livekit_keys
+        read_only: true
+      - type: bind
+        source: ${TURN_SECRET_FILE:?existing coturn shared secret file}
+        target: /run/secrets/turn_secret
+        read_only: true

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>KOWRKDesktop</string>
+    <key>CFBundleIdentifier</key><string>ru.generaldigits.kowrk.swift</string>
+    <key>CFBundleName</key><string>KOWRK Swift</string>
+    <key>CFBundleIconFile</key><string>KOWRK.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSMultipleInstancesProhibited</key><true/>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>ru.generaldigits.kowrk.call</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>CFBundleURLSchemes</key><array><string>kowrk</string></array>
+    </dict></array>
+    <key>SUPublicEDKey</key><string>r8PsIA8fHfV/hzhUul2tF1BD2agkKnJ5haFcpBf609c=</string>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>3600</integer>
+    <key>SUAutomaticallyUpdate</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>KOWRK использует микрофон для звонков и записи голосовых сообщений.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>KOWRK передаёт системный звук, когда вы выбираете показ экрана или окна со звуком.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>KOWRK расшифровывает голосовые сообщения на этом Mac по вашей команде.</string>
+    <key>NSCameraUsageDescription</key><string>KOWRK использует камеру во время видеозвонков.</string>
+</dict>
+</plist>

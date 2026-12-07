@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <title>KOWRK</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; background: #151713; color: #eef0e9; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    main { width: min(100% - 2rem, 68rem); margin: clamp(2rem, 9vh, 7rem) auto 3rem; }
+    header { margin-bottom: 2rem; }
+    h1 { margin: 0; font-size: clamp(2.8rem, 9vw, 5.5rem); letter-spacing: -.07em; line-height: 1; }
+    p { margin: .7rem 0 0; }
+    #status { color: #c4ccbe; }
+    #notice { color: #ffc0a5; }
+    .controls { display: flex; flex-wrap: wrap; gap: .65rem; }
+    button { font: inherit; font-weight: 600; cursor: pointer; padding: .65rem 1rem; border: 1px solid #596254; border-radius: .6rem; background: #22281f; color: inherit; }
+    button:hover:not(:disabled) { background: #374031; }
+    button.primary { background: #c8f296; border-color: #c8f296; color: #171e11; }
+    button.primary:hover:not(:disabled) { background: #dbffb8; }
+    button:focus-visible, input:focus-visible { outline: 2px solid #c8f296; outline-offset: 3px; }
+    button:disabled { cursor: default; opacity: .5; }
+    #leave { color: #ffc0a5; }
+    input { display: block; width: min(100%, 32rem); margin-top: .85rem; padding: .6rem; border: 1px solid #596254; border-radius: .5rem; background: #22281f; font: inherit; }
+    #screens { display: grid; gap: 1rem; margin: 2rem 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); }
+    figure { margin: 0; background: #22281f; border: 1px solid #596254; border-radius: .65rem; overflow: hidden; }
+    figcaption { padding: .55rem .85rem; }
+    video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0c0e0b; object-fit: contain; }
+  </style>
+  <script src="/call.js?v=6" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>KOWRK</h1>
+      <p id="status" role="status">Голос и демонстрация экрана один на один</p>
+      <p id="notice" role="alert" hidden></p>
+      <p><a href="/mobile">Позвонить участнику KOWRK</a></p>
+    </header>
+    <div class="controls">
+      <button id="create" class="primary" type="button" hidden>Создать комнату</button>
+      <button id="join" class="primary" type="button" hidden>Войти с микрофоном</button>
+      <button id="copy" type="button" hidden>Скопировать ссылку</button>
+      <button id="mute" type="button" hidden>Выключить микрофон</button>
+      <button id="share" type="button" hidden>Поделиться экраном</button>
+      <button id="sound" type="button" hidden>Включить звук собеседника</button>
+      <button id="leave" type="button" hidden>Выйти</button>
+    </div>
+    <input id="invite" aria-label="Ссылка на комнату" readonly hidden>
+    <audio id="remote-audio" autoplay></audio>
+    <div id="screens">
+      <figure id="remote-screen" hidden>
+        <figcaption>Экран собеседника</figcaption>
+        <video id="remote-video" autoplay playsinline muted></video>
+      </figure>
+      <figure id="local-screen" hidden>
+        <figcaption>Ваш экран</figcaption>
+        <video id="local-video" autoplay playsinline muted></video>
+      </figure>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,5 @@
+module KowrkCore [system] {
+    header "kowrk_core.h"
+    link "kowrk_native"
+    export *
+}

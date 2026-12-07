@@ -1,0 +1,20 @@
+[Unit]
+Description=KOWRK LiveKit media server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=config:/opt/kowrk-livekit/private/rtc/systemd.yaml
+LoadCredential=keys:/opt/kowrk-livekit/private/rtc/keys.yaml
+ExecStart=/usr/local/libexec/kowrk/livekit-server --config %d/config --key-file %d/keys
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,61 @@
+x-api: &api
+  restart: unless-stopped
+  pull_policy: never
+  stop_grace_period: 45s
+  volumes:
+    - workspace:/var/lib/kowrk
+    - ${KOWRK_ROLLING_DIR:?}/control:/control:ro
+    - ${KOWRK_SECRETS_DIR:?}:/run/secrets:ro
+
+x-api-env: &api-env
+  KOWRK_DATA_DIR: /var/lib/kowrk
+  KOWRK_ACTIVE_SLOT_FILE: /control/active
+  KOWRK_GD_URL:
+  KOWRK_WEB_ORIGIN:
+  KOWRK_OWNER_EMAIL:
+  KOWRK_IDENTITY_SECRET_FILE: ${KOWRK_IDENTITY_SECRET_FILE:-/run/secrets/kowrk-identity}
+  LIVEKIT_URL: ${LIVEKIT_URL:?}
+  LIVEKIT_API_URL:
+  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+  LIVEKIT_API_SECRET_FILE: ${LIVEKIT_API_SECRET_FILE:-/run/secrets/kowrk-livekit-api}
+
+services:
+  api-blue:
+    <<: *api
+    image: ${KOWRK_IMAGE_BLUE:?}
+    environment:
+      <<: *api-env
+      KOWRK_SLOT: blue
+  api-green:
+    <<: *api
+    image: ${KOWRK_IMAGE_GREEN:?}
+    environment:
+      <<: *api-env
+      KOWRK_SLOT: green
+  legacy:
+    image: ${KOWRK_LEGACY_IMAGE:?}
+    restart: unless-stopped
+    pull_policy: never
+    environment:
+      - TURN_URLS
+      - TURN_SECRET_FILE
+    volumes:
+      - ${KOWRK_SECRETS_DIR:?}:/run/secrets:ro
+  edge:
+    image: caddy:2
+    restart: unless-stopped
+    command: ["caddy", "run", "--config", "/control/Caddyfile", "--adapter", "caddyfile"]
+    ports:
+      - "127.0.0.1:${KOWRK_EDGE_PORT:?}:8080"
+    volumes:
+      - ${KOWRK_ROLLING_DIR:?}/control:/control:ro
+
+volumes:
+  workspace:
+    external: true
+    name: ${KOWRK_DATA_VOLUME:?}
+
+networks:
+  default:
+    external: true
+    name: ${KOWRK_EDGE_NETWORK:?}

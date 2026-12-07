@@ -1,0 +1,17 @@
+# Publicly known credentials for an isolated localhost test only.
+port: 7880
+bind_addresses: [0.0.0.0]
+keys:
+  localkey: local-development-secret-32-bytes-minimum
+rtc:
+  node_ip: 127.0.0.1
+  use_external_ip: false
+  enable_loopback_candidate: true
+  tcp_port: 7881
+  udp_port: 7882
+room:
+  auto_create: false
+  empty_timeout: 30
+  departure_timeout: 30
+logging:
+  level: warn

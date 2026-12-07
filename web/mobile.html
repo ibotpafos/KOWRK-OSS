@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Звонки KOWRK</title>
+<style>
+  :root { color-scheme: dark; font: 17px system-ui, sans-serif; background: #101012; color: #f5f5f5 }
+  body { margin: 0 }
+  main { max-width: 28rem; margin: auto; padding: 1.5rem }
+  h1 { margin-top: 0 }
+  p { color: #c4c4c8 }
+  a, button { font: inherit }
+  button, #login { display: inline-grid; align-items: center; min-height: 44px; box-sizing: border-box; padding: .5rem 1rem; border: 0; border-radius: .9rem; text-decoration: none }
+  [hidden] { display: none !important }
+  button:disabled { opacity: .55 }
+  #login, #accept { background: #ff8879; color: #171112; font-weight: 650 }
+  #people { padding: 0; list-style: none }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .75rem 0; border-bottom: 1px solid #444 }
+  li span { overflow-wrap: anywhere }
+  #call { border: 1px solid #555; border-radius: 1rem; padding: 1rem }
+  #call button { margin: .2rem }
+</style>
+<main>
+  <h1>Звонки KOWRK</h1>
+  <p>В Safari можно начать обычный аудиозвонок. Защищённый звонок начните на Mac и затем перенесите сюда.</p>
+  <p id="status" role="status">Загружаем…</p>
+  <a id="login" href="/mobile/login" hidden>Войти через gdmuz.com</a>
+  <section id="call" aria-label="Звонок" hidden>
+    <p id="call-status" role="status"></p>
+    <button id="accept" hidden>Ответить</button>
+    <button id="decline" hidden>Отклонить</button>
+    <button id="end" hidden>Завершить</button>
+    <button id="mute" hidden>Выключить микрофон</button>
+    <button id="audio" hidden>Включить звук</button>
+    <button id="share" hidden>На Mac через AirDrop</button>
+    <p id="handoff-tip" hidden>На Mac выберите значок Handoff в Dock или AirDrop в меню «Поделиться».</p>
+  </section>
+  <section id="directory" hidden>
+    <h2>Участники</h2>
+    <ul id="people"></ul>
+    <button id="logout">Выйти из аккаунта</button>
+  </section>
+  <noscript>Чтобы звонить из браузера, включите JavaScript.</noscript>
+</main>
+<script defer src="https://cdn.jsdelivr.net/npm/livekit-client@2.25.0/dist/livekit-client.umd.js"
+        integrity="sha384-eouj+XYEvNyK57uIXG6Mm8ezzAFObb0/f4uMNWsZdQT2cghns/Mvq7QWCnzv6T/B" crossorigin="anonymous"></script>
+<script defer src="/mobile.js"></script>
+</html>
