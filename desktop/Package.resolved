@@ -1,13 +1,12 @@
 {
-  "originHash" : "72c5e01ea250e36b340413ee88fdd67e9ddf801029203d4f776e62424d15aa4d",
+  "originHash" : "6a7aff6c007e4f20b444c1c3813a5b023886379cd9a6f2398e407e57129177a7",
   "pins" : [
     {
       "identity" : "client-sdk-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/livekit/client-sdk-swift.git",
+      "location" : "https://github.com/ibotpafos/client-sdk-swift.git",
       "state" : {
-        "revision" : "43c1c0870e51eedbfd95b20b1b5c43a767886786",
-        "version" : "2.19.0"
+        "revision" : "1b72d7a7726658c370b09f9e401f726ecd16faa5"
       }
     },
     {
