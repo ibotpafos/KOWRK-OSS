@@ -331,6 +331,7 @@ pub(super) struct RefreshRoom {
     pub conversation: String,
     pub peers: Members,
     pub name: String,
+    pub accepted_direct_call: bool,
 }
 
 fn refresh_room(row: &Row<'_>) -> rusqlite::Result<RefreshRoom> {
@@ -340,12 +341,13 @@ fn refresh_room(row: &Row<'_>) -> rusqlite::Result<RefreshRoom> {
         conversation: row.get(0)?,
         peers: a.zip(b),
         name: row.get(3)?,
+        accepted_direct_call: row.get(4)?,
     })
 }
 
 pub(super) fn retired_call_rooms(conn: &Connection) -> ApiResult<Vec<RefreshRoom>> {
     let mut query = conn.prepare_cached(
-        "SELECT c.id,c.a,c.b,r.room FROM retired_rooms r
+        "SELECT c.id,c.a,c.b,r.room,0 FROM retired_rooms r
          JOIN conversations c ON c.id=r.conversation",
     )?;
     Ok(query
@@ -358,7 +360,9 @@ pub(super) fn rooms_for_refresh(
     cutoff: i64,
     peers: Option<&(String, String)>,
 ) -> ApiResult<Vec<RefreshRoom>> {
-    const ACTIVE: &str = "SELECT c.id,c.a,c.b,c.call_room FROM conversations c
+    const ACTIVE: &str = "SELECT c.id,c.a,c.b,c.call_room,
+         EXISTS(SELECT 1 FROM direct_call_state s WHERE s.conversation=c.id AND s.room=c.call_room AND s.accepted=1)
+         FROM conversations c
          WHERE c.call_room IS NOT NULL AND c.call_started <= ?1";
     let (sql, args) = if let Some((a, b)) = peers {
         (

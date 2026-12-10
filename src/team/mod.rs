@@ -28,7 +28,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, Semaphore, broadcast, watch};
+use tokio::sync::{Mutex, Notify, Semaphore, broadcast, watch};
 use uuid::Uuid;
 
 use self::{
@@ -97,6 +97,7 @@ struct Team {
     livekit: Option<LiveKit>,
     owner: Option<String>,
     calls: Arc<Mutex<()>>,
+    call_refresh: Arc<Notify>,
     online: Arc<SyncMutex<HashMap<String, usize>>>,
 }
 
@@ -364,6 +365,7 @@ impl Team {
                 .ok()
                 .map(|mail| mail.trim().to_lowercase()),
             calls: Arc::new(Mutex::new(())),
+            call_refresh: Default::default(),
             online: Default::default(),
         })
     }
@@ -447,12 +449,27 @@ pub fn routes(drained: watch::Receiver<bool>) -> anyhow::Result<Router> {
         let active = team.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(4));
+            let mut lone_since = HashMap::new();
+            let mut idle = false;
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = active.call_refresh.notified(), if idle => {
+                        idle = false;
+                        // The room becomes eligible for the first check after its join grace.
+                        tick.reset_after(Duration::from_secs(5));
+                        continue;
+                    }
+                }
                 if *active.drained.borrow() {
                     continue;
                 }
-                if !matches!(refresh_calls(&active).await, Ok(true)) {
+                let rooms = load_refresh_rooms(&active, None).await.unwrap_or_default();
+                idle = !matches!(
+                    refresh_rooms(&active, rooms, Some(&mut lone_since)).await,
+                    Ok(true)
+                );
+                if idle {
                     tick.reset_after(Duration::from_secs(30));
                 }
             }
@@ -1113,35 +1130,79 @@ async fn load_refresh_rooms(team: &Team, peers: Members) -> ApiResult<Vec<db::Re
         .await
 }
 
-async fn refresh_calls(team: &Team) -> ApiResult<bool> {
-    let rooms = load_refresh_rooms(team, None).await?;
-    refresh_rooms(team, rooms, false).await
-}
-
-async fn refresh_rooms(team: &Team, rooms: Vec<db::RefreshRoom>, scoped: bool) -> ApiResult<bool> {
+async fn refresh_rooms(
+    team: &Team,
+    rooms: Vec<db::RefreshRoom>,
+    mut lone_since: Option<&mut HashMap<String, Instant>>,
+) -> ApiResult<bool> {
     let Some(livekit) = &team.livekit else {
         return Ok(false);
     };
     if rooms.is_empty() {
+        if let Some(lone_since) = lone_since {
+            lone_since.clear();
+        }
         return Ok(false);
     }
     let names: Vec<_> = rooms.iter().map(|room| room.name.as_str()).collect();
-    let active = if scoped {
-        tokio::time::timeout(Duration::from_secs(2), livekit.active_rooms(&names))
+    let active = if lone_since.is_none() {
+        tokio::time::timeout(Duration::from_secs(2), livekit.room_populations(&names))
             .await
             .ok()
             .and_then(Result::ok)
     } else {
-        livekit.active_rooms(&names).await.ok()
+        livekit.room_populations(&names).await.ok()
     };
-    if let Some(active) = active {
-        for room in rooms {
-            if !active.contains(&room.name) {
-                end_refreshed_room(team, room, false).await?;
+    let Some(active) = active else {
+        if let Some(lone_since) = lone_since {
+            lone_since.clear();
+        }
+        return Ok(true);
+    };
+    if let Some(lone_since) = lone_since.as_deref_mut() {
+        lone_since.retain(|name, _| active.get(name) == Some(&Some(1)));
+    }
+    for room in rooms {
+        match active.get(&room.name) {
+            None => end_refreshed_room(team, room, false).await?,
+            Some(Some(1)) if room.accepted_direct_call => {
+                if let Some(lone_since) = lone_since.as_deref_mut()
+                    && lone_since
+                        .entry(room.name.clone())
+                        .or_insert_with(Instant::now)
+                        .elapsed()
+                        >= Duration::from_secs(30)
+                {
+                    let _ = end_lonely_room(team, livekit, room, lone_since).await;
+                }
             }
+            _ => {}
         }
     }
     Ok(true)
+}
+
+async fn end_lonely_room(
+    team: &Team,
+    livekit: &LiveKit,
+    room: db::RefreshRoom,
+    lone_since: &mut HashMap<String, Instant>,
+) -> ApiResult<()> {
+    let Some(_lock) = direct_calls::try_lock_call(team, &room.conversation).await else {
+        return Ok(());
+    };
+    let name = room.name.clone();
+    // Recheck after acquiring the call lock in case the peer returned or the call ended.
+    let active = livekit
+        .room_populations(&[&name])
+        .await
+        .map_err(ApiError::internal)?;
+    if active.get(&name) == Some(&Some(1)) && !*team.drained.borrow() {
+        livekit.delete(&name).await.map_err(ApiError::internal)?;
+        end_refreshed_room(team, room, false).await?;
+    }
+    lone_since.remove(&name);
+    Ok(())
 }
 
 async fn refresh_retired_rooms(team: &Team) -> ApiResult<()> {

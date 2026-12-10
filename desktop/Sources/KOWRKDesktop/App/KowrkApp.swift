@@ -61,17 +61,22 @@ struct KowrkApp: App {
 
 @MainActor
 private final class KowrkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, ObservableObject {
+    private let logger = Logger(subsystem: "ru.generaldigits.kowrk", category: "Updates")
     @Published private(set) var availableUpdate: SUAppcastItem?
     var callBlocksUpdate: () -> Bool = { false }
     private let updateGate = CallUpdateGate()
-    lazy var updater: SPUStandardUpdaterController? = {
+    private lazy var updateWindow = WorkspaceUpdateDriver { [weak self] in self?.callBlocksUpdate() ?? false }
+    lazy var updater: SPUUpdater? = {
         guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return nil }
-        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self,
-                                                      userDriverDelegate: nil)
-        if controller.updater.automaticallyChecksForUpdates {
-            controller.updater.checkForUpdatesInBackground()
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: updateWindow, delegate: self)
+        do {
+            try updater.start()
+        } catch {
+            logger.error("Could not start Sparkle: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
-        return controller
+        if updater.automaticallyChecksForUpdates { updater.checkForUpdatesInBackground() }
+        return updater
     }()
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
@@ -171,14 +176,14 @@ private struct WorkspaceUpdateBanner: View {
 }
 
 private struct CheckForUpdatesButton: View {
-    let controller: SPUStandardUpdaterController
+    let controller: SPUUpdater
     var title = "Проверить обновления…"
     @State private var canCheck = false
 
     var body: some View {
-        Button(title) { controller.checkForUpdates(nil) }
+        Button(title) { controller.checkForUpdates() }
             .disabled(!canCheck)
-            .onReceive(controller.updater.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
+            .onReceive(controller.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
     }
 }
 

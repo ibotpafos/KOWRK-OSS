@@ -14,6 +14,11 @@ const executable = join(bundle, "Contents/MacOS/KOWRKDesktop");
 const domain = "ru.generaldigits.kowrk.update-ui-" + randomUUID();
 const ax = join(data, "desktop-ui-ax");
 let pid, sessionFile, appcasts = 0, downloads = 0;
+let streamDownload = false;
+let cancelledDownloads = 0;
+const installedBuild = "100901";
+let deltaFrom = installedBuild;
+let deltaAttempts = 0;
 const server = createServer((request, response) => {
   if (request.url === "/appcast.xml") {
     appcasts++;
@@ -24,10 +29,21 @@ const server = createServer((request, response) => {
         <channel><title>KOWRK update fixture</title><item><title>10.9.8</title>
         <sparkle:version>100908</sparkle:version><sparkle:shortVersionString>10.9.8</sparkle:shortVersionString>
         <enclosure url="http://127.0.0.1:${server.address().port}/archive.zip" length="4096" type="application/octet-stream"/>
+        <sparkle:deltas><enclosure url="http://127.0.0.1:${server.address().port}/archive.delta"
+          sparkle:deltaFrom="${deltaFrom}" length="128" type="application/octet-stream"/></sparkle:deltas>
         </item></channel>
       </rss>`);
   } else {
-    if (request.url === "/archive.zip") downloads++;
+    if (request.url === "/archive.delta") deltaAttempts++;
+    if (request.url === "/archive.zip") {
+      downloads++;
+      if (streamDownload) {
+        response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": 4096 });
+        response.write(Buffer.alloc(1024));
+        response.once("close", () => { if (!response.writableEnded) cancelledDownloads++; });
+        return;
+      }
+    }
     response.writeHead(503).end();
   }
 });
@@ -49,9 +65,10 @@ try {
     createHash("sha256").update(api).digest("hex"));
   execFileSync("swiftc", ["tests/desktop-ui-ax.swift", "-o", ax]);
   execFileSync("ditto", [process.argv[2] ?? "dist/KOWRK Swift.app", bundle]);
-  // Only the disposable copy uses a synthetic, unsigned feed. The archive is never served.
+  // Only the disposable copy uses a synthetic, unsigned feed and incomplete downloads.
   const plist = join(bundle, "Contents/Info.plist");
   execFileSync("plutil", ["-replace", "CFBundleIdentifier", "-string", domain, plist]);
+  execFileSync("plutil", ["-replace", "CFBundleVersion", "-string", installedBuild, plist]);
   execFileSync("plutil", ["-replace", "SUFeedURL", "-string", host + "/appcast.xml", plist]);
   execFileSync("plutil", ["-replace", "SURequireSignedFeed", "-bool", "NO", plist]);
   execFileSync("codesign", ["--force", "--sign", "-", bundle]);
@@ -78,7 +95,40 @@ try {
   const priorChecks = appcasts;
   execFileSync(ax, [...button, "press"], { timeout: 5000 });
   await waitFor("The update button did not trigger a Sparkle check", () => appcasts > priorChecks);
-  console.log("Update UI: showed the available version and opened Sparkle from the main window");
+  const window = "Обновление KOWRK";
+  const hasButton = (label) => spawnSync(ax, [pid, window, label], { timeout: 5000 }).status === 0;
+  const field = (id, attribute) => spawnSync(ax, [pid, window, id, attribute], { encoding: "utf8", timeout: 5000 });
+  const press = (label) => execFileSync(ax, [pid, window, label, "press"], { timeout: 5000 });
+  await waitFor("KOWRK did not show its own update window", () => hasButton("Загрузить"));
+  const priorDeltas = deltaAttempts;
+  const priorDownloads = downloads;
+  streamDownload = true;
+  press("Загрузить");
+  await waitFor("Sparkle did not fall back from the matching delta to the full archive", () =>
+    deltaAttempts > priorDeltas && downloads > priorDownloads);
+  await waitFor("The update window did not show real download progress", () => {
+    const result = field("update-transfer", "value");
+    return result.status === 0 && /^1.* из /.test(result.stdout.trim());
+  });
+  press("Отменить");
+  await waitFor("Cancelling the update did not close the download and window", () =>
+    cancelledDownloads === 1 && field("update-title", "value").status !== 0);
+
+  streamDownload = false;
+  deltaFrom = "100900";
+  const deltasBeforeMismatch = deltaAttempts;
+  await waitFor("The update action did not become available after cancellation", () =>
+    spawnSync(ax, [...button, "enabled"], { timeout: 5000 }).status === 0);
+  execFileSync(ax, [...button, "press"], { timeout: 5000 });
+  await waitFor("The update window did not reopen", () => hasButton("Загрузить"));
+  press("Загрузить");
+  await waitFor("The download error did not appear in the KOWRK window", () =>
+    field("update-title", "title").stdout?.includes("Не удалось обновить KOWRK") && hasButton("Закрыть"));
+  assert.equal(deltaAttempts, deltasBeforeMismatch, "Sparkle must skip a delta from another build");
+  press("Закрыть");
+  await waitFor("Acknowledging the error did not close the update window", () =>
+    field("update-title", "title").status !== 0);
+  console.log("Update UI passed: KOWRK window, matching delta fallback, other-build delta skipped, download progress, cancellation and error");
 } finally {
   if (pid) {
     try { process.kill(Number(pid)); } catch (error) { if (error.code !== "ESRCH") throw error; }
