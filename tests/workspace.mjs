@@ -144,7 +144,7 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
     let url = new URL("/v1/events", base);
     url.protocol = "ws:";
     const ws = new WebSocket(url, { headers: token ? { authorization: `Bearer ${token}` } : browserHeaders });
-    const next = (matches = event => event.type !== "presence") => new Promise((resolve, reject) => {
+    const next = (matches = event => event.type !== "presence", timeoutMs = 3000) => new Promise((resolve, reject) => {
       const receive = e => {
         const event = JSON.parse(e.data);
         if (!matches(event)) return;
@@ -155,7 +155,7 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
       const timeout = setTimeout(() => {
         ws.removeEventListener("message", receive);
         reject(new Error("event timeout"));
-      }, 3000);
+      }, timeoutMs);
       ws.addEventListener("message", receive);
     });
     const replay = replayMatch ? next(replayMatch) : null;
@@ -320,8 +320,8 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
     const call = (id, token, start) => post(`/v1/conversations/${id}/call`, token, {start});
     const signal = (id, token, action, call_id) =>
       post(`/v1/conversations/${id}/ring`, token, {action, call_id});
-    const state = (socket, callID, status) => socket.next(event =>
-      event.type === "direct_call" && event.call_id === callID && event.status === status);
+    const state = (socket, callID, status, timeoutMs) => socket.next(event =>
+      event.type === "direct_call" && event.call_id === callID && event.status === status, timeoutMs);
     assert.match(await (await http("/mobile")).text(), /Звонки KOWRK/);
     const login = await http("/mobile/login", null, { redirect: "manual" });
     assert.equal(login.status, 303);
@@ -558,6 +558,20 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
     assert.equal((await signal(direct.id, bob.token, "end", acceptedID)).status, 200);
     await ended;
     assert.equal((await signal(direct.id, alice.token, "ticket", acceptedID)).status, 404);
+
+    const interruptedID = randomUUID();
+    assert.equal((await signal(direct.id, alice.token, "ring", interruptedID)).status, 200);
+    const interrupted = await (await signal(direct.id, bob.token, "accept", interruptedID)).json();
+    const interruptedRoom = checkJwt(interrupted.token).video.room;
+    const endedForBoth = Promise.all([state(a, interruptedID, "ended", 48_000), state(b, interruptedID, "ended", 48_000)]);
+    const lostAt = performance.now();
+    rooms.get(interruptedRoom).numParticipants = 1;
+    assert.equal((await signal(direct.id, alice.token, "ring", randomUUID())).status, 409,
+      "A participant must have time to rejoin before ending the current call");
+    await endedForBoth;
+    assert.ok(performance.now() - lostAt >= 30_000, "The server must allow the missing peer to reconnect");
+    assert.equal(rooms.has(interruptedRoom), false, "A room left with one participant must be closed");
+    assert.equal((await signal(direct.id, bob.token, "ticket", interruptedID)).status, 404);
 
     const staleID = randomUUID();
     assert.equal((await signal(direct.id, alice.token, "ring", staleID)).status, 200);

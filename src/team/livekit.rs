@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     env, fs,
     time::{Duration, SystemTime},
 };
@@ -206,12 +206,12 @@ impl LiveKit {
     }
 
     pub async fn active(&self, room: &str) -> Result<bool> {
-        Ok(self.active_rooms(&[room]).await?.contains(room))
+        Ok(self.room_populations(&[room]).await?.contains_key(room))
     }
 
-    pub async fn active_rooms(&self, names: &[&str]) -> Result<HashSet<String>> {
+    pub async fn room_populations(&self, names: &[&str]) -> Result<HashMap<String, Option<u64>>> {
         if names.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(HashMap::new());
         }
         ensure!(
             names.iter().all(|name| !name.trim().is_empty()),
@@ -226,17 +226,21 @@ impl LiveKit {
             .await?;
         // Protobuf JSON may omit an empty repeated field.
         let Some(rooms) = response.get("rooms") else {
-            return Ok(HashSet::new());
+            return Ok(HashMap::new());
         };
         let rooms = rooms.as_array().context("invalid ListRooms response")?;
         rooms
             .iter()
             .map(|entry| {
-                entry["name"]
+                let name = entry["name"]
                     .as_str()
                     .filter(|name| !name.trim().is_empty())
-                    .map(str::to_owned)
-                    .context("invalid room name in ListRooms response")
+                    .context("invalid room name in ListRooms response")?;
+                let participants = entry
+                    .get("numParticipants")
+                    .or_else(|| entry.get("num_participants"))
+                    .and_then(Value::as_u64);
+                Ok((name.to_owned(), participants))
             })
             .collect()
     }
@@ -428,7 +432,7 @@ mod tests {
                 "ListRooms",
                 json!({"names": ["active", "ended"]}),
                 200,
-                json!({"rooms": [{"name": "active"}]}),
+                json!({"rooms": [{"name": "active", "numParticipants": 1}]}),
             ),
             ("ListRooms", json!({"names": ["ended"]}), 200, json!({})),
             (
@@ -438,13 +442,13 @@ mod tests {
                 json!({"rooms": [{"name": "active"}, {}]}),
             ),
         ]);
-        assert!(kit.active_rooms(&[]).await.unwrap().is_empty());
-        assert!(kit.active_rooms(&["active", " "]).await.is_err());
-        let active = kit.active_rooms(&["active", "ended"]).await.unwrap();
+        assert!(kit.room_populations(&[]).await.unwrap().is_empty());
+        assert!(kit.room_populations(&["active", " "]).await.is_err());
+        let active = kit.room_populations(&["active", "ended"]).await.unwrap();
         assert_eq!(active.len(), 1);
-        assert!(active.contains("active"));
-        assert!(kit.active_rooms(&["ended"]).await.unwrap().is_empty());
-        assert!(kit.active_rooms(&["active", "ended"]).await.is_err());
+        assert_eq!(active.get("active"), Some(&Some(1)));
+        assert!(kit.room_populations(&["ended"]).await.unwrap().is_empty());
+        assert!(kit.room_populations(&["active", "ended"]).await.is_err());
         server.join().unwrap();
     }
 

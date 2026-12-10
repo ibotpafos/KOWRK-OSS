@@ -95,6 +95,12 @@ async fn lock_call(team: &Team, conversation: &str) -> ApiResult<File> {
     }
 }
 
+pub(super) async fn try_lock_call(team: &Team, conversation: &str) -> Option<File> {
+    let file = open_call_lock(team, conversation).await.ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
@@ -168,7 +174,7 @@ pub(super) async fn action(
         let rooms = load_refresh_rooms(&team, Some(peers.clone())).await?;
         if !rooms.is_empty() {
             let scoped = team.clone();
-            let _ = tokio::spawn(async move { refresh_rooms(&scoped, rooms, true).await }).await;
+            let _ = tokio::spawn(async move { refresh_rooms(&scoped, rooms, None).await }).await;
         }
 
         let prefix = if matches!(request.action, Action::RingEncrypted) {
@@ -244,6 +250,7 @@ pub(super) async fn action(
                 }
                 Ok(())
             }).await?;
+            team.call_refresh.notify_one();
             call.notify(&team, &id, "accepted");
             Ok(Json(Some(ticket)))
         }
@@ -323,9 +330,7 @@ pub(super) async fn expire(team: &Team) -> ApiResult<()> {
         .await?;
     for id in expired {
         // The next expiry tick can retry a call still being accepted.
-        if let Ok(file) = open_call_lock(team, &id).await
-            && file.try_lock().is_ok()
-        {
+        if let Some(_lock) = try_lock_call(team, &id).await {
             finish_expired(team, &id).await;
         }
     }
