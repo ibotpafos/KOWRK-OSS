@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the active KOWRK API slot if it is stopped
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=DOCKER_HOST=unix://%t/docker.sock
+ExecStart=/bin/bash %h/kowrk-rolling/recover-active-api.sh %h/kowrk-rolling/state
+TimeoutStartSec=20s
