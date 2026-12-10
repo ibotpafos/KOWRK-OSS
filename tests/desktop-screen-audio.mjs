@@ -39,7 +39,7 @@ async function buildToneApp(directory) {
   return executable;
 }
 
-export async function verifyScreenAudio({ data, chat, peer, post, press, hasButton, enabled, snapshot, waitFor }) {
+export async function verifyScreenMedia({ data, chat, peer, post, press, hasButton, hasElement, enabled, snapshot, waitFor, videoFocusOnly }) {
   const liveKitScript = (await readFile("web/mobile.html", "utf8"))
     .match(/<script defer src="([^"]*livekit-client[^"]*)"\s+integrity="sha384-([^"]+)"/);
   assert.ok(liveKitScript, "The browser LiveKit dependency must be pinned with an integrity hash");
@@ -47,8 +47,8 @@ export async function verifyScreenAudio({ data, chat, peer, post, press, hasButt
   assert.ok(sdkResponse.ok, "Could not load the pinned LiveKit SDK");
   const sdk = Buffer.from(await sdkResponse.arrayBuffer());
   assert.equal(createHash("sha384").update(sdk).digest("base64"), liveKitScript[2]);
-  const probeScript = await readFile("tests/fixtures/screen-audio-receiver.js");
-  const tonePath = await buildToneApp(data);
+  const probeScript = await readFile(videoFocusOnly ? "tests/fixtures/call-video-publisher.js" : "tests/fixtures/screen-audio-receiver.js");
+  const tonePath = videoFocusOnly ? undefined : await buildToneApp(data);
   const callID = randomUUID();
   const signal = action => post(`/v1/conversations/${chat.id}/ring`, peer.token, { action, call_id: callID });
   assert.equal((await signal("ring")).status, 200);
@@ -64,6 +64,7 @@ export async function verifyScreenAudio({ data, chat, peer, post, press, hasButt
 
   const samples = [];
   let browser, player, remoteConnected = false, screenVideo = false;
+  let hideCamera = false;
   const probe = createServer(async (req, res) => {
     switch (req.url) {
       case "/": res.setHeader("Content-Type", "text/html");
@@ -71,6 +72,7 @@ export async function verifyScreenAudio({ data, chat, peer, post, press, hasButt
       case "/sdk": res.setHeader("Content-Type", "text/javascript"); return res.end(sdk);
       case "/probe": res.setHeader("Content-Type", "text/javascript"); return res.end(probeScript);
       case "/ticket": res.setHeader("Content-Type", "application/json"); return res.end(JSON.stringify(ticket));
+      case "/hide-camera": res.setHeader("Content-Type", "application/json"); return res.end(JSON.stringify(hideCamera));
       case "/sample": {
         const event = await new Response(req).json();
         if (typeof event.db === "number") samples.push({ time: Date.now(), db: event.db });
@@ -101,6 +103,30 @@ export async function verifyScreenAudio({ data, chat, peer, post, press, hasButt
     ], { stdio: "ignore" });
     await waitFor("The real call receiver did not join", () => remoteConnected, 100);
     await waitFor("The Mac did not join the room", () => enabled("Показать экран"), 100);
+    if (videoFocusOnly) {
+      const camera = "Закрепить: Камера участника KOWRK UI Peer";
+      const screen = "Закрепить: Экран участника KOWRK UI Peer";
+      const auto = "Автоматический вид";
+      const screenIsFeatured = () => hasElement("call-featured-screen");
+      const cameraIsFeatured = () => hasElement("call-featured-camera");
+      await waitFor("Automatic view did not put screen sharing in the center", () =>
+        screenIsFeatured() && hasButton("workspace", camera), 100);
+      press(camera);
+      await waitFor("Camera did not take the main stage and leave the screen in the previews", () =>
+        cameraIsFeatured() && hasButton("workspace", screen));
+      press(screen);
+      await waitFor("Screen preview did not restore the presentation to the stage", () => screenIsFeatured());
+      press(auto);
+      await waitFor("Automatic mode did not restore screen priority", () =>
+        screenIsFeatured() && !hasButton("workspace", auto));
+      press(camera);
+      await waitFor("Camera was not pinned before it stopped", cameraIsFeatured);
+      hideCamera = true;
+      await waitFor("Losing the pinned camera did not restore automatic screen priority", () =>
+        screenIsFeatured() && !hasButton("workspace", auto) && !hasButton("workspace", camera));
+      console.log("Call video focus passed: camera, screen preview, automatic mode, and camera removal");
+      return;
+    }
     if (enabled("Включить микрофон")) press("Включить микрофон");
     await waitFor("The test microphone is unavailable", () => enabled("Выключить микрофон"), 100);
     player = spawn(tonePath, [], { stdio: "ignore" });

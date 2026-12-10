@@ -9,13 +9,14 @@ import { createConnection, createServer as createTCPServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { verifyScreenAudio } from "./desktop-screen-audio.mjs";
+import { verifyScreenMedia } from "./desktop-screen-audio.mjs";
 
 const bundle = realpathSync(process.argv[2] ?? "dist/KOWRK Swift.app");
 const peerBundle = process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE
   ? realpathSync(process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE) : undefined;
 const screenShareOnly = process.env.KOWRK_UI_SCREEN_SHARE_ONLY === "1";
 const screenAudioOnly = process.env.KOWRK_UI_SCREEN_AUDIO_ONLY === "1";
+const videoFocusOnly = process.env.KOWRK_UI_VIDEO_FOCUS_ONLY === "1";
 if (screenShareOnly) assert.ok(peerBundle, "Screen sharing needs a second local client");
 function pids(app = bundle) {
   const executable = join(app, "Contents/MacOS/KOWRKDesktop");
@@ -83,7 +84,7 @@ const callQualityFixture = process.env.KOWRK_UI_CALL_QUALITY === "1";
 const offlineHangup = process.env.KOWRK_UI_OFFLINE_HANGUP === "1";
 if (callQualityFixture) assert.ok(callsOnly && livekit, "Call quality requires the local LiveKit call test");
 if (offlineHangup) assert.ok(callsOnly && livekit, "Offline hangup requires the local LiveKit call test");
-if (screenAudioOnly) assert.ok(livekit, "A local LiveKit instance is required for the screen audio test");
+if (screenAudioOnly || videoFocusOnly) assert.ok(livekit, "A local LiveKit instance is required for the screen media test");
 const peerGD = peerBundle ? createServer(identityHandler(peerAccount)) : null;
 if (peerGD) {
   assert.ok(livekit, "Two-client handoff requires a local LiveKit");
@@ -599,7 +600,7 @@ try {
   const scope = `${origin}#${owner.user.id}`;
   outboxPath = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Outbox",
     createHash("sha256").update(scope).digest("hex"));
-  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || screenAudioOnly || offlineHangup || callQualityFixture;
+  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || screenAudioOnly || videoFocusOnly || offlineHangup || callQualityFixture;
   if (seededSession) {
     // Keep chat tests independent of the system-wide custom-scheme sign-in callback.
     await saveFixtureSession(origin, owner.token);
@@ -948,8 +949,9 @@ try {
     await assert.rejects(readFile(storedSession), { code: "ENOENT" });
     assert.equal(browserStarts, 2);
     console.log("Auth UI: restored on relaunch, stayed signed out after explicit exit, and removed a revoked session");
-  } else if (screenAudioOnly) {
-    await verifyScreenAudio({ data, chat, peer, post, press, hasButton, snapshot, waitFor,
+  } else if (screenAudioOnly || videoFocusOnly) {
+    await verifyScreenMedia({ data, chat, peer, post, press, hasButton, snapshot, waitFor, videoFocusOnly,
+      hasElement: id => spawnSync(ax, [String(pid), "workspace", id, "title"], { timeout: 5000 }).status === 0,
       enabled: label => spawnSync(ax, [String(pid), "workspace", label, "enabled"], { timeout: 5000 }).status === 0 });
   } else if (offlineHangup) {
     const ringPath = `/v1/conversations/${chat.id}/ring`;
