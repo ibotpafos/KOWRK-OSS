@@ -35,7 +35,9 @@ if [[ "$mode" == --swift-test ]]; then
   fi
 fi
 core_target="$target/swift-core"
-MACOSX_DEPLOYMENT_TARGET=15.0 cargo +1.95.0 build --locked --release --lib --manifest-path native/Cargo.toml --target-dir "$core_target"
+# macOS 27 rejects proc-macro dylibs stripped by Rust 1.95 (rust-lang/rust#157750).
+MACOSX_DEPLOYMENT_TARGET=15.0 CARGO_PROFILE_RELEASE_STRIP=none \
+  cargo +1.95.0 build --locked --release --lib --manifest-path native/Cargo.toml --target-dir "$core_target"
 swift_bin="$(swift build --package-path desktop -c release --show-bin-path)"
 # SwiftPM doesn't track external archive contents; invalidate only the product that links Rust.
 core_hash="$(shasum -a 256 "$core_target/release/libkowrk_native.a" | cut -d ' ' -f 1)"
