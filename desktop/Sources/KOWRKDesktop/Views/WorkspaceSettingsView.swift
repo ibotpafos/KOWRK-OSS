@@ -51,61 +51,79 @@ struct WorkspaceSettingsView: View {
     @State private var category = Category.general
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button("Назад", systemImage: "chevron.left") { store.showsSettings = false }
-                    .workspaceGlassButton()
-                    .disabled(store.signingOut)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Назад · Esc")
-                Text("Настройки")
-                    .font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-            }
-            .padding(.bottom, 14)
-
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 4) {
-                    ForEach(Category.allCases, id: \.self) { item in
-                        Button {
-                            category = item
-                        } label: {
-                            Label(item.rawValue, systemImage: item.icon)
-                                .font(.callout.weight(category == item ? .semibold : .regular))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 10)
-                                .frame(height: 34)
-                                .background(category == item ? WorkspaceTheme.accent.opacity(0.14) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 8))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(category == item ? .isSelected : [])
-                    }
-                }
-                .padding(8)
-                .frame(width: 174)
-                .workspacePanel()
-                .accessibilityElement(children: .contain)
-
-                VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 0) {
+            settingsSidebar
+            Divider()
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button("Назад", systemImage: "chevron.left") { store.showsSettings = false }
+                        .disabled(store.signingOut)
+                        .keyboardShortcut(.cancelAction)
+                        .help("Назад · Esc")
+                        .workspaceGlassIconButton()
                     Text(category.rawValue)
-                        .font(.headline)
+                        .font(.title2.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
-                        .padding(WorkspaceTheme.inset)
-                    Divider()
-                    settingsForm
-                        .id(category)
+                        .accessibilityIdentifier("settings-section-title")
+                    Spacer(minLength: 0)
                 }
-                .workspacePanel()
-                .clipShape(RoundedRectangle(cornerRadius: WorkspaceTheme.radius))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+
+                settingsForm
+                    .id(category)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(category.rawValue)
             }
+            .frame(maxWidth: 720, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
         }
-        .padding(20)
-        .frame(maxWidth: 940, maxHeight: .infinity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: store.user?.id) { store.loadMembers() }
+    }
+
+    private var settingsSidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Настройки")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                ForEach(Category.allCases, id: \.self) { item in
+                    if item == .members {
+                        Divider().padding(.vertical, 6)
+                    }
+                    Button {
+                        category = item
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 26, height: 26)
+                                .foregroundStyle(WorkspaceTheme.accent)
+                                .background(WorkspaceTheme.accent.opacity(0.13), in: .rect(cornerRadius: 7))
+                                .accessibilityHidden(true)
+                            Text(item.rawValue)
+                                .font(.callout.weight(category == item ? .semibold : .regular))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(category == item ? WorkspaceTheme.selected : .clear, in: .rect(cornerRadius: WorkspaceTheme.radius))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(category == item ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 22)
+        }
+        .frame(width: 216)
+        .frame(maxHeight: .infinity)
+        .background(WorkspaceTheme.sidebar)
+        .accessibilityElement(children: .contain)
     }
 
     private var settingsForm: some View {
@@ -131,17 +149,21 @@ struct WorkspaceSettingsView: View {
             case .diagnostics:
                 DiagnosticsSettings(store: store)
             case .account:
-                if let user = store.user {
-                    LabeledContent("Вы вошли как", value: user.name)
-                    Button("Выйти из аккаунта", role: .destructive, action: store.signOut)
-                        .disabled(store.signingOut)
-                } else {
-                    Text("Войдите в рабочую площадку, чтобы управлять аккаунтом.")
-                        .foregroundStyle(.secondary)
+                Section("Рабочая площадка") {
+                    if let user = store.user {
+                        LabeledContent("Вы вошли как", value: user.name)
+                        Button("Выйти из аккаунта", role: .destructive, action: store.signOut)
+                            .workspaceGlassButton()
+                            .disabled(store.signingOut)
+                    } else {
+                        Text("Войдите в рабочую площадку, чтобы управлять аккаунтом.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .formStyle(.grouped)
+        .toggleStyle(.switch)
         .scrollContentBackground(.hidden)
     }
 
@@ -183,6 +205,7 @@ struct WorkspaceSettingsView: View {
                     store.notice = "Не удалось открыть папку локальных записей."
                 }
             }
+            .workspaceGlassButton()
         }
     }
 
@@ -197,6 +220,7 @@ struct WorkspaceSettingsView: View {
                         store.invite(invite)
                         invite = ""
                     }
+                    .workspaceGlassButton()
                     .disabled(invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 ForEach(store.members) { member in

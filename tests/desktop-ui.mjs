@@ -9,11 +9,13 @@ import { createConnection, createServer as createTCPServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { verifyScreenAudio } from "./desktop-screen-audio.mjs";
 
 const bundle = realpathSync(process.argv[2] ?? "dist/KOWRK Swift.app");
 const peerBundle = process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE
   ? realpathSync(process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE) : undefined;
 const screenShareOnly = process.env.KOWRK_UI_SCREEN_SHARE_ONLY === "1";
+const screenAudioOnly = process.env.KOWRK_UI_SCREEN_AUDIO_ONLY === "1";
 if (screenShareOnly) assert.ok(peerBundle, "Screen sharing needs a second local client");
 function pids(app = bundle) {
   const executable = join(app, "Contents/MacOS/KOWRKDesktop");
@@ -78,7 +80,10 @@ const binary = resolve(process.env.KOWRK_TEST_BINARY ?? "target/debug/kowrk");
 const callsOnly = process.env.KOWRK_UI_CALLS_ONLY === "1";
 const livekit = process.env.KOWRK_UI_LIVEKIT_URL;
 const callQualityFixture = process.env.KOWRK_UI_CALL_QUALITY === "1";
+const offlineHangup = process.env.KOWRK_UI_OFFLINE_HANGUP === "1";
 if (callQualityFixture) assert.ok(callsOnly && livekit, "Call quality requires the local LiveKit call test");
+if (offlineHangup) assert.ok(callsOnly && livekit, "Offline hangup requires the local LiveKit call test");
+if (screenAudioOnly) assert.ok(livekit, "A local LiveKit instance is required for the screen audio test");
 const peerGD = peerBundle ? createServer(identityHandler(peerAccount)) : null;
 if (peerGD) {
   assert.ok(livekit, "Two-client handoff requires a local LiveKit");
@@ -96,8 +101,9 @@ const env = {
   LIVEKIT_API_SECRET: livekit ? "local-development-secret-32-bytes-minimum" : "local-ui-fixture-media-key-never-used-in-production",
 };
 let server, pid, peerPID, api, peerSocket, logs = "";
-let outboxFixture, outboxPath, stagedVoice;
+let desktopAPI, network;
 let callQuality;
+let outboxFixture, outboxPath, stagedVoice;
 function post(path, token, body) {
   return fetch(`http://${api}${path}`, {
     method: "POST",
@@ -130,8 +136,23 @@ const ax = join(data, "desktop-ui-ax");
 function press(label, window = "workspace", target = pid) {
   execFileSync(ax, [String(target), window, label, "press"], { timeout: 5000 });
 }
+function pressHangup() {
+  const result = spawnSync(ax, [String(pid), "workspace", "Выйти из звонка", "press"],
+    { encoding: "utf8", timeout: 5000 });
+  // SwiftUI can remove the button before AXPress returns. The test verifies the resulting chat.
+  assert.ok(result.status === 0 || result.stderr?.trim() === "AXPress failed: -25204", result.stderr);
+}
 function hasButton(window, label, target = pid) {
   return spawnSync(ax, [String(target), window, label], { timeout: 5000 }).status === 0;
+}
+function profileAttribute(target = pid, attribute = "value") {
+  const result = spawnSync(ax, [String(target), "workspace", "sidebar-profile", attribute],
+    { encoding: "utf8", timeout: 5000 });
+  return result.stdout?.trim();
+}
+function buttonSize(label, target = pid) {
+  return execFileSync(ax, [String(target), "workspace", label, "size"],
+    { encoding: "utf8", timeout: 5000 }).trim().split(/\s+/).map(Number);
 }
 const snapshot = (target = pid) => appUI(`try
 if exists window "KOWRK" then return entire contents of window "KOWRK"
@@ -144,6 +165,7 @@ async function openSettings(target = pid) {
   press("Настройки · ⌘,", "workspace", target);
   await waitFor("Settings did not open inside the workspace", () => settingsVisible(target));
   assert.equal(Number(appUI("count windows", target)), 1, "Settings must stay in the main window");
+  assert.equal(buttonSize("Основные", target)[1], 44, "Settings navigation must have a 44-point target");
 }
 function sessionPath(origin) {
   const file = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Sessions",
@@ -157,7 +179,7 @@ async function saveFixtureSession(origin, token) {
   await writeFile(file, JSON.stringify(token), { flag: "wx", mode: 0o600 });
 }
 async function launch(app = bundle, identity = gdURL, suffix = "") {
-  const origin = new URL("http://" + api + suffix).href;
+  const origin = new URL("http://" + (desktopAPI ?? api) + suffix).href;
   sessionPath(origin);
   const args = ["-n", "--env", "KOWRK_API_URL=" + origin, "--env", "KOWRK_GD_URL=" + identity, app];
   for (let retry = 0; ; retry++) {
@@ -171,6 +193,39 @@ async function launch(app = bundle, identity = gdURL, suffix = "") {
   }
   await waitFor("Desktop process did not start", () => pids(app)[0]);
   return pids(app)[0];
+}
+
+async function desktopNetwork() {
+  const sockets = new Set();
+  let offline = false;
+  let droppedHangups = 0;
+  const proxy = createTCPServer(socket => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    if (offline) {
+      socket.on("error", () => socket.destroy());
+      socket.once("data", data => {
+        if (/^POST \/v1\/conversations\/[^/]+\/ring HTTP\//.test(data.toString())) droppedHangups++;
+        socket.destroy();
+      });
+      return;
+    }
+    const upstream = createConnection({ host: "127.0.0.1", port: Number(api.split(":")[1]) });
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+    socket.on("close", () => upstream.destroy());
+    upstream.on("close", () => socket.destroy());
+    socket.pipe(upstream).pipe(socket);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  desktopAPI = `127.0.0.1:${proxy.address().port}`;
+  return {
+    disconnect() { offline = true; for (const socket of sockets) socket.destroy(); },
+    get droppedHangups() { return droppedHangups; },
+    reconnect() { offline = false; },
+    close() { for (const socket of sockets) socket.destroy(); proxy.close(); },
+  };
 }
 
 async function desktopCallQuality() {
@@ -308,7 +363,7 @@ async function restoreAfterRelaunch() {
   const priorExchanges = exchanges();
   const priorBrowserStarts = browserStarts;
   await relaunch();
-  await waitFor("Relaunch did not restore the signed-in workspace", () => snapshot().includes("На связи"));
+  await waitFor("Relaunch did not restore the signed-in workspace", () => profileAttribute() === "На связи");
   assert.ok(!snapshot().includes("Связку ключей"));
   assert.equal(browserStarts, priorBrowserStarts, "Relaunch must not open auth by itself");
   assert.equal(exchanges(), priorExchanges, "Relaunch must not exchange credentials by itself");
@@ -323,8 +378,8 @@ async function launchPeer(token) {
     await waitFor("Peer sign-in did not open", () => snapshot(peerPID).includes("Рабочая площадка команды"));
     appUI('click button 1 of group 1 of window "KOWRK"', peerPID);
   }
-  await waitFor("Second account did not sign in", () => snapshot(peerPID).includes("На связи"));
-  assert.ok(snapshot(peerPID).includes("KOWRK UI Peer"));
+  await waitFor("Second account did not sign in", () => profileAttribute(peerPID) === "На связи");
+  assert.equal(profileAttribute(peerPID, "title"), peerAccount.name);
 }
 
 async function checkScreenShareOptions() {
@@ -332,7 +387,35 @@ async function checkScreenShareOptions() {
   const peerHasButton = label => hasButton("workspace", label, peerPID);
   const enabled = label =>
     spawnSync(ax, [String(peerPID), "workspace", label, "enabled"], { timeout: 5000 }).status === 0;
+  const sizeOf = label => buttonSize(label, peerPID);
+  const topOf = id => Number(execFileSync(ax, [String(peerPID), "workspace", id, "top-inset"],
+    { encoding: "utf8", timeout: 5000 }).trim());
   await waitFor("Screen share control did not become available", () => enabled("Показать экран"));
+  const statusRow = topOf("call-participants");
+  assert.ok(Math.abs(statusRow - topOf("call-duration")) <= 2, "Participant count and timer must share a row");
+  assert.ok(Math.abs(statusRow - topOf("call-network")) <= 2, "Participant count and network must share a row");
+  for (const label of ["К чатам", "Открыть чат"]) {
+    assert.equal(sizeOf(label)[1], 44, `Call navigation button must have a 44-point target: ${label}`);
+  }
+  pressOnPeer("Открыть чат");
+  await waitFor("In-call chat did not open", () => enabled("Свернуть чат"));
+  pressOnPeer("Свернуть чат");
+  await waitFor("In-call chat did not close", () => enabled("Открыть чат"));
+  pressOnPeer("К чатам");
+  await waitFor("Could not return to chats during a call", () => enabled("Вернуться к звонку"));
+  pressOnPeer("Вернуться к звонку");
+  await waitFor("Could not reopen the call from chat", () => enabled("Показать экран"));
+  const dockButtons = [
+    peerHasButton("Выключить микрофон") ? "Выключить микрофон" : "Включить микрофон",
+    "Включить камеру", "Показать экран", "call-recording-toggle",
+    "Настройки звука", "Перенести на iPhone", "Выйти из звонка",
+  ];
+  for (const label of dockButtons) {
+    assert.deepEqual(sizeOf(label), [44, 44], `Call dock button must have a 44-point square target: ${label}`);
+  }
+  pressOnPeer("Настройки звука");
+  await waitFor("Dock audio settings did not open", () => enabled("Закрыть настройки звука"));
+  pressOnPeer("Закрыть настройки звука");
   if (peerHasButton("Выключить микрофон")) {
     pressOnPeer("Выключить микрофон");
     await waitFor("Microphone did not mute", () => enabled("Включить микрофон"));
@@ -364,21 +447,28 @@ async function twoClientDiagnostics(peerToken) {
     await waitFor("Recipient chat window did not close", () => snapshot() === "");
   }
   appUI("set frontmost to true", peerPID);
-  press("Позвонить", "workspace", peerPID);
+  press("Профиль собеседника", "workspace", peerPID);
+  await waitFor("Caller did not open the contact profile", () => hasButton("workspace", "Назад к чатам", peerPID));
+  try {
+    press("Позвонить", "workspace", peerPID);
+  } catch (error) {
+    // AX can return kAXErrorCannotComplete while the app enters the ringing state.
+    if (!error.stderr?.toString().includes("AXPress failed: -25204")) throw error;
+  }
   await waitFor("Caller did not enter ringing state", () => snapshot(peerPID).includes("Вызов…"));
   await waitFor("Server did not accept ring", () => logs.includes("POST /v1/conversations/{id}/ring 200"));
   await waitFor("Recipient did not show incoming call window", () => hasButton(peek, "Ответить"));
   assert.ok(hasButton(peek, "С видео") && hasButton(peek, "Отклонить"));
   press("Ответить", peek);
+  await waitFor("Both native call clients did not connect", () => roomReady(pid) && roomReady(peerPID), 80);
   if (screenShareOnly) {
     await checkScreenShareOptions();
-    return;
   }
-  await waitFor("Both native call clients did not connect", () => roomReady(pid) && roomReady(peerPID), 80);
   press("Выйти из звонка", "workspace", peerPID);
   await waitFor("Call did not end on either client", () =>
     hasButton("workspace", "Позвонить") && hasButton("workspace", "Позвонить", peerPID));
   console.log("Incoming call: recipient window and all actions visible; two native clients connected and ended");
+  if (screenShareOnly) return;
 
   await openSettings(peerPID);
   const peerSettings = "workspace";
@@ -438,22 +528,13 @@ async function handoff(chat, peer) {
   const oldPeer = peerPID;
   process.kill(oldPeer, "SIGKILL");
   await waitFor("Second client did not exit", () => !pids(app).includes(oldPeer));
-  const now = Math.floor(Date.now() / 1000);
-  const encode = obj => Buffer.from(JSON.stringify(obj)).toString("base64url");
-  const data = encode({alg: "HS256", typ: "JWT"}) + "." +
-    encode({iss: env.LIVEKIT_API_KEY, nbf: now, exp: now + 30, video: {roomAdmin: true, room}});
-  const jwt = data + "." + createHmac("sha256", env.LIVEKIT_API_SECRET).update(data).digest("base64url");
-  const remove = await fetch(env.LIVEKIT_API_URL + "/twirp/livekit.RoomService/RemoveParticipant", {
-    method: "POST", headers: {authorization: "Bearer " + jwt, "content-type": "application/json"},
-    body: JSON.stringify({room, identity: peer.user.id}),
-  });
-  assert.ok(remove.ok || remove.status === 404, "RemoveParticipant: " + remove.status);
+  await liveKitAdmin("RemoveParticipant", room, {room, identity: peer.user.id});
   await waitFor("First client did not observe media departure", () => snapshot().includes("В звонке: 1"));
   const departed = Date.now();
   await delay(6500);
   assert.ok(snapshot().includes("В звонке: 1"), "Temporary media departure ended the call");
   peerPID = await peerLaunch();
-  await waitFor("Second account did not restore", () => snapshot(peerPID).includes("На связи"));
+  await waitFor("Second account did not restore", () => profileAttribute(peerPID) === "На связи");
   join();
   await waitFor("Second client did not rejoin", () => connected(pid) && connected(peerPID), 80);
   await delay(Math.max(0, 31_000 - (Date.now() - departed)));
@@ -487,6 +568,7 @@ try {
     api = logs.match(/listening on (127\.0\.0\.1:\d+)/)?.[1];
     return api;
   });
+  if (offlineHangup) network = await desktopNetwork();
   const owner = await seedSession(account);
   const peer = await seedSession(peerAccount);
   const direct = await post("/v1/conversations/direct", owner.token, {user_id: peer.user.id});
@@ -513,37 +595,15 @@ try {
       conversation_id: chat.id, attachment_id: file.id}));
   });
   const outboxSuffix = outboxOnly ? `/outbox-${randomUUID()}/` : "";
-  const origin = new URL(`http://${api}${outboxSuffix}`).href;
+  const origin = new URL(`http://${desktopAPI ?? api}${outboxSuffix}`).href;
   const scope = `${origin}#${owner.user.id}`;
   outboxPath = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Outbox",
     createHash("sha256").update(scope).digest("hex"));
-  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || callQualityFixture;
+  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || screenAudioOnly || offlineHangup || callQualityFixture;
   if (seededSession) {
     // Keep chat tests independent of the system-wide custom-scheme sign-in callback.
     await saveFixtureSession(origin, owner.token);
   }
-  if (outboxOnly) {
-    const item = ["-s", "ru.generaldigits.kowrk.workspace.outbox", "-a", scope];
-    execFileSync("/usr/bin/security", ["add-generic-password", ...item, "-w", "unreadable-queue", "-T", "/usr/bin/security"]);
-    outboxFixture = item;
-  }
-  pid = await launch(bundle, gdURL, outboxSuffix);
-  if (!seededSession) {
-    await waitFor("Sign-in screen did not open", () => snapshot().includes("Рабочая площадка команды"));
-    if (authOnly) {
-      assert.equal(browserStarts, 0, "Auth must stay closed until the user signs in");
-      await waitFor("Sign-in window did not become active", () =>
-        appUI("set frontmost to true\nreturn frontmost") === "true");
-      await waitFor("Sign-in control did not appear", () => hasButton("workspace", "Войти через gdmuz.com"));
-      press("Войти через gdmuz.com");
-    } else {
-      appUI('click button 1 of group 1 of window "KOWRK"');
-    }
-  }
-  await waitFor("Fixture account did not sign in", () => snapshot().includes("На связи"), 150);
-  await waitFor("Direct chat did not show the attachment", () => snapshot().includes("preview-fixture.txt"));
-  assert.ok(!snapshot().includes("Общий чат"));
-
   async function checkAttachmentBatch() {
     const history = async () => {
       const response = await fetch(`http://${api}/v1/conversations/${chat.id}/messages`, {
@@ -570,9 +630,9 @@ try {
         return goToFolderOpen();
       }, 6);
       appUI("key code 0 using command down");
-      execFileSync(ax, ["paste-text", directory + "/"]);
+      execFileSync(ax, ["paste-text", directory]);
       await waitFor("Go to Folder did not receive the fixture path", () => appUI(
-        'value of text field 1 of sheet 1 of sheet 1 of window "KOWRK"') === directory + "/");
+        'value of text field 1 of sheet 1 of sheet 1 of window "KOWRK"') === directory);
       await waitFor("Go to Folder did not suggest the fixture directory", () => appUI(
         'entire contents of scroll area 1 of sheet 1 of sheet 1 of window "KOWRK"').includes(directory.split("/").at(-1)));
       appUI("key code 36");
@@ -601,14 +661,89 @@ try {
       (await history()).some(item => item.attachment?.name === retry));
     console.log("Attachment batch passed: one send, partial failure, removal, and retry");
   }
+  if (outboxOnly) {
+    const item = ["-s", "ru.generaldigits.kowrk.workspace.outbox", "-a", scope];
+    execFileSync("/usr/bin/security", ["add-generic-password", ...item, "-w", "unreadable-queue", "-T", "/usr/bin/security"]);
+    outboxFixture = item;
+  }
+  pid = await launch(bundle, gdURL, outboxSuffix);
+  if (!seededSession) {
+    await waitFor("Sign-in screen did not open", () => snapshot().includes("Рабочая площадка команды"));
+    if (authOnly) {
+      assert.equal(browserStarts, 0, "Auth must stay closed until the user signs in");
+      await waitFor("Sign-in window did not become active", () =>
+        appUI("set frontmost to true\nreturn frontmost") === "true");
+      await waitFor("Sign-in control did not appear", () => hasButton("workspace", "Войти через gdmuz.com"));
+      press("Войти через gdmuz.com");
+    } else {
+      appUI('click button 1 of group 1 of window "KOWRK"');
+    }
+  }
+  await waitFor("Fixture account did not sign in", () => profileAttribute() === "На связи", 150);
+  await waitFor("Direct chat did not show the attachment", () => snapshot().includes("preview-fixture.txt"));
+  assert.ok(!snapshot().includes("Общий чат"));
+  for (const label of ["Новый чат", "Настройки · ⌘,", "Позвонить", "Прикрепить файл"]) {
+    assert.ok(buttonSize(label)[1] >= 44, `Workspace controls must have at least a 44-point target: ${label}`);
+  }
+  const controlTop = label => Number(execFileSync(ax, [String(pid), "workspace", label, "top-inset"], { encoding: "utf8" }));
+  assert.ok(controlTop("Новый чат") + 44 < controlTop("Настройки · ⌘,"),
+    "New chat must be above the account row with Settings");
+
   if (attachmentsOnly) {
     await checkAttachmentBatch();
   } else if (outboxOnly) {
+    const displayedProfile = () => spawnSync(ax, [String(pid), "workspace", "workspace-profile-name", "title"],
+      { encoding: "utf8", timeout: 5000 }).stdout?.trim();
+    press("sidebar-profile");
+    await waitFor("Account profile did not open in the workspace", () =>
+      hasButton("workspace", "Назад к чатам") && displayedProfile() === account.name && snapshot().includes("gdmuz.com"));
+    press("Назад к чатам");
+    await waitFor("Account profile did not return to chats", () => hasButton("workspace", "Профиль собеседника"));
+    press("Профиль собеседника");
+    await waitFor("Contact profile did not open in the workspace", () =>
+      hasButton("workspace", "Назад к чатам") && hasButton("workspace", "Видеозвонок") && displayedProfile() === peerAccount.name);
+    press("Отключить уведомления");
+    await waitFor("Contact profile did not reflect the notification setting", () => hasButton("workspace", "Включить уведомления"));
+    press("Включить уведомления");
+    escape();
+    await waitFor("Escape did not return to the conversation", () => hasButton("workspace", "Прикрепить файл"));
+    const newChatVisible = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
+    press("Новый чат");
+    await waitFor("New chat did not open from the sidebar", newChatVisible);
+    escape();
+    await waitFor("Escape did not close the new chat sheet", () => !newChatVisible());
+    execFileSync(ax, [String(pid), "workspace", "sidebar-search-field", "set-value", "no matching chat fixture"],
+      { timeout: 5000 });
+    await waitFor("Sidebar search did not filter the chat list", () => snapshot().includes("Ничего не найдено"));
+    press("Очистить поиск");
+    await waitFor("Clearing sidebar search did not restore the chat list", () =>
+      !hasButton("workspace", "Очистить поиск") && !snapshot().includes("Ничего не найдено"));
+    escape();
     const text = "Keychain recovery message";
     const composer = (action, ...args) =>
       execFileSync(ax, [String(pid), "workspace", "chat-composer-field", action, ...args], { encoding: "utf8", timeout: 5000 }).trim();
+    const composerControlFrame = label =>
+      execFileSync(ax, [String(pid), "workspace", label, "frame"], { encoding: "utf8", timeout: 5000 }).trim().split(/\s+/).map(Number);
+    const checkComposerLayout = trailing => {
+      const [left, checklist, input, emoji, right] = [
+        "Прикрепить файл", "Список задач", "chat-composer-field", "Эмодзи", trailing,
+      ].map(composerControlFrame);
+      assert.ok(left[2] >= 44 && left[3] >= 44 && right[2] >= 44 && right[3] >= 44,
+        "Each outside button must have at least a 44-point target");
+      assert.ok(checklist[0] - (left[0] + left[2]) >= 8 && right[0] - (emoji[0] + emoji[2]) >= 8,
+        "The attachment and microphone/send controls need their own spacing from the field");
+      const centerY = ([, y, , height]) => y + height / 2;
+      assert.ok(Math.abs(centerY(input) - centerY(left)) <= 2 && Math.abs(centerY(left) - centerY(right)) <= 2,
+        "The single-line input and outside controls must share a vertical center");
+    };
     await waitFor("Test chat did not receive keyboard focus", () =>
       appUI("set frontmost to true\nreturn frontmost") === "true");
+    appUI('set size of window "KOWRK" to {760, 520}');
+    checkComposerLayout("Записать голосовое сообщение");
+    composer("set-value", text);
+    await waitFor("The microphone did not switch to Send", () => hasButton("workspace", "Отправить"));
+    checkComposerLayout("Отправить");
+    composer("set-value", "");
     appUI('set size of window "KOWRK" to {1120, 720}');
     for (let index = 0; index < 24; index++) {
       peerSocket.send(JSON.stringify({ type: "send", kind: "text", client_id: randomUUID(),
@@ -622,27 +757,30 @@ try {
       return response.ok && (await response.json()).some(item => item.text === newest);
     });
     await waitFor("The filled history did not appear", () =>
-      snapshot().includes("History fixture 23") || hasButton("workspace", "К последнему сообщению"));
-    if (hasButton("workspace", "К последнему сообщению")) press("К последнему сообщению");
+      snapshot().includes("History fixture 23") || hasButton("workspace", "chat-jump-to-latest"));
+    if (hasButton("workspace", "chat-jump-to-latest")) press("chat-jump-to-latest");
     await waitFor("The filled history did not reach the bottom", () => snapshot().includes("History fixture 23"));
-    const scrollBar = 'scroll bar 1 of scroll area 1 of group 2 of splitter group 1 of group 1 of window "KOWRK"';
-    const scrollOffset = () => Number.parseFloat(appUI(`get value of ${scrollBar}`));
+    const scrollHistory = (...positions) => execFileSync(ax, [
+      String(pid), "workspace", "chat-history-scroll", "scroll-value", ...positions.map(String),
+    ], { encoding: "utf8", timeout: 5000 });
+    const scrollOffset = () => Number.parseFloat(scrollHistory());
     await delay(400);
-    appUI(`set value of ${scrollBar} to 1.0`);
+    scrollHistory(1);
     await waitFor("Chat scroll bar did not settle at the bottom", () => scrollOffset() >= 0.99);
-    appUI([0.8, 0.6, 0.4, 0.2, 0].map(value => `set value of ${scrollBar} to ${value}`).join("\n"));
+    scrollHistory(0.8, 0.6, 0.4, 0.2, 0);
     await waitFor("Fast scrolling did not reach earlier messages", () =>
       scrollOffset() < 0.25);
     await waitFor("Jump to latest did not appear after scrolling up", () =>
-      hasButton("workspace", "К последнему сообщению"));
-    press("К последнему сообщению");
+      hasButton("workspace", "chat-jump-to-latest"));
+    press("chat-jump-to-latest");
     await waitFor("Jump to latest did not restore the end of the history", () =>
-      !hasButton("workspace", "К последнему сообщению") && scrollOffset() >= 0.99);
-    press("Поиск в чате · ⌘F");
+      !hasButton("workspace", "chat-jump-to-latest") && scrollOffset() >= 0.99);
+    press("chat-search-toggle");
     await waitFor("Chat search did not open", () => hasButton("workspace", "Закрыть поиск"));
     escape();
-    await waitFor("Escape did not close chat search", () => !hasButton("workspace", "Закрыть поиск"));
-    press("Поиск в чате · ⌘F");
+    await waitFor("Escape did not close chat search", () =>
+      !hasButton("workspace", "Закрыть поиск") && hasButton("workspace", "chat-search-toggle"));
+    press("chat-search-toggle");
     const setSearch = query =>
       execFileSync(ax, [String(pid), "workspace", "chat-search-field", "set-value", query], { timeout: 5000 });
     await waitFor("Search button did not expose a focusable field", () => {
@@ -663,7 +801,9 @@ try {
       return value.includes("👍") && value.replace("👍", "") === text;
     });
     const headerInset = Number(execFileSync(ax, [String(pid), "workspace", "Позвонить", "top-inset"], { encoding: "utf8" }));
-    assert.ok(headerInset >= 24 && headerInset < 36, `Chat header should have a small top gap (call button inset ${headerInset})`);
+    const headerCenter = headerInset + buttonSize("Позвонить")[1] / 2;
+    assert.ok(headerCenter >= 30 && headerCenter < 48,
+      `Chat toolbar must stay near the top edge (call button center ${headerCenter})`);
     const windowButton = role => appUI(`exists (first button of window "KOWRK" whose subrole is "${role}")`) === "true";
     assert.ok(windowButton("AXCloseButton"), "Missing the native close button");
     assert.ok(windowButton("AXMinimizeButton"), "Missing the native minimize button");
@@ -700,7 +840,7 @@ try {
       conversation_id: chat.id, text: reply }));
     await waitFor("Incoming live reply did not appear in the open chat", () => snapshot().includes(reply));
     // The accessibility tree can include off-screen messages. Bring the reply into the viewport.
-    appUI(`set value of ${scrollBar} to 1.0`);
+    scrollHistory(1);
     await waitFor("Visible reply was not marked as read", async () => {
       const seq = (await history()).find(item => item.text === reply)?.seq;
       const response = await fetch(`http://${api}/v1/conversations`, {
@@ -740,6 +880,12 @@ try {
       stat(stagedVoice).then(() => false, error => { if (error.code === "ENOENT") return true; throw error; }));
     const savedDraft = "Draft before opening settings";
     composer("set-value", savedDraft);
+    press("Профиль собеседника");
+    await waitFor("Profile did not replace the conversation", () =>
+      hasButton("workspace", "Назад к чатам") && !hasButton("workspace", "Прикрепить файл"));
+    escape();
+    await waitFor("Closing the profile did not preserve the draft", () =>
+      hasButton("workspace", "Прикрепить файл") && composer("value") === savedDraft);
     await openSettings();
     await waitFor("Message sound preference did not appear", () =>
       snapshot().includes("Звуки сообщений"));
@@ -793,7 +939,7 @@ try {
     await waitFor("Signed-out workspace did not become active", () =>
       appUI("set frontmost to true\nreturn frontmost") === "true");
     press("Войти через gdmuz.com");
-    await waitFor("Fixture account did not sign in again", () => snapshot().includes("На связи"));
+    await waitFor("Fixture account did not sign in again", () => profileAttribute() === "На связи");
     const token = JSON.parse(await readFile(storedSession, "utf8"));
     const revoke = await fetch(`http://${api}/v1/session`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } });
     assert.equal(revoke.status, 204);
@@ -802,6 +948,40 @@ try {
     await assert.rejects(readFile(storedSession), { code: "ENOENT" });
     assert.equal(browserStarts, 2);
     console.log("Auth UI: restored on relaunch, stayed signed out after explicit exit, and removed a revoked session");
+  } else if (screenAudioOnly) {
+    await verifyScreenAudio({ data, chat, peer, post, press, hasButton, snapshot, waitFor,
+      enabled: label => spawnSync(ax, [String(pid), "workspace", label, "enabled"], { timeout: 5000 }).status === 0 });
+  } else if (offlineHangup) {
+    const ringPath = `/v1/conversations/${chat.id}/ring`;
+    let callID, peerSawEnd = false;
+    peerSocket.addEventListener("message", ({data}) => {
+      const event = JSON.parse(data);
+      if (event.conversation_id !== chat.id) return;
+      if (event.status === "ringing") callID = event.call_id;
+      if (event.call_id === callID && event.status === "ended") peerSawEnd = true;
+    });
+    press("Позвонить");
+    await waitFor("Peer did not receive the Mac call", () => callID);
+    assert.equal((await post(ringPath, peer.token, {action: "accept", call_id: callID})).status, 200);
+    await waitFor("LiveKit call did not connect", () => snapshot().includes("В звонке: 1"));
+    network.disconnect();
+    await waitFor("Mac did not lose its workspace connection", () => hasButton("workspace", "Выйти из звонка")
+      && profileAttribute() === "Подключение…");
+    const started = performance.now();
+    pressHangup();
+    await waitFor("Hangup did not return to chats", () => hasButton("workspace", "Позвонить"));
+    console.log(`Chat visible after local hangup in ${Math.round(performance.now() - started)} ms (including accessibility checks)`);
+    press("Поиск в чате");
+    await waitFor("Chat did not respond after hangup", () => hasButton("workspace", "Закрыть поиск"));
+    press("Закрыть поиск");
+    await waitFor("Network fixture did not drop the initial hangup request", () => network.droppedHangups > 0);
+    assert.equal(peerSawEnd, false, "The server received a hangup from the disconnected Mac");
+    const countEndRequests = () => (logs.match(/POST \/v1\/conversations\/\{id\}\/ring 200/g) ?? []).length;
+    const before = countEndRequests();
+    network.reconnect();
+    await waitFor("Mac did not send its hangup after reconnecting", () => countEndRequests() > before);
+    await waitFor("The other caller did not receive hangup after Mac reconnected", () => peerSawEnd);
+    console.log("Offline hangup passed: chat responded offline and the peer received the hangup after reconnect");
   } else if (peerBundle) {
     if (screenShareOnly || process.env.KOWRK_UI_DIAGNOSTICS === "1") {
       await twoClientDiagnostics(screenShareOnly ? peer.token : undefined);
@@ -906,7 +1086,12 @@ try {
   if (livekit) {
     for (const answer of ["Ответить", "С видео"]) {
       const acceptedID = randomUUID();
-      assert.equal((await post(ringPath, peer.token, {action: "ring", call_id: acceptedID})).status, 200);
+      await waitFor("Previous call was still active when starting the next fixture call", async () => {
+        const {status} = await post(ringPath, peer.token, {action: "ring", call_id: acceptedID});
+        if (status === 409) return false;
+        assert.equal(status, 200);
+        return true;
+      });
       await waitFor("Incoming call to accept did not appear", incomingVisible);
       press(answer, peek);
       await waitFor("LiveKit call did not connect", () => snapshot().includes("В звонке: 1"));
@@ -924,30 +1109,37 @@ try {
       await waitFor("Connected call did not return to chats", () => hasButton("workspace", "Вернуться к звонку"));
       press("Вернуться к звонку");
       await waitFor("Connected call did not return to the stage", () => snapshot().includes("В звонке: 1"));
-      assert.equal((await post(ringPath, peer.token, {action: "end", call_id: acceptedID})).status, 200);
-      await waitFor("Remote hangup did not return to chats", () =>
+      if (answer === "Ответить") {
+        pressHangup();
+      } else {
+        assert.equal((await post(ringPath, peer.token, {action: "end", call_id: acceptedID})).status, 200);
+      }
+      await waitFor("Hangup did not return to chats", () =>
         hasButton("workspace", "Позвонить") && !hasButton("workspace", "Вернуться к звонку"));
+      press("Поиск в чате");
+      await waitFor("Chat did not respond after hangup", () => hasButton("workspace", "Закрыть поиск"));
+      press("Закрыть поиск");
     }
-    console.log("LiveKit UI passed: audio and video answer actions, browse chats while connected, return, remote hangup");
+    console.log("LiveKit UI passed: audio and video answer actions, browse chats while connected, local and remote hangup, search after hangup");
   }
-  const socketConnections = (logs.match(/GET \/v1\/events 101/g) ?? []).length;
+    const socketConnections = (logs.match(/GET \/v1\/events 101/g) ?? []).length;
+    appUI('click (first button of window "KOWRK" whose subrole is "AXCloseButton")');
+    await waitFor("Workspace did not close", () => snapshot() === "");
+    appUI(`tell menu bar item "Рабочая площадка" of menu bar 1
+      click
+      click menu item "Открыть KOWRK" of menu 1
+    end tell`);
+    await waitFor("Workspace did not reopen with the signed-in account", () => profileAttribute() === "На связи");
+    assert.deepEqual(pids(), [pid], "Reopen must reuse the original process");
+    assert.equal((logs.match(/GET \/v1\/events 101/g) ?? []).length, socketConnections, "Closing the window must preserve the WebSocket");
 
-  appUI('click (first button of window "KOWRK" whose subrole is "AXCloseButton")');
-  await waitFor("Workspace did not close", () => snapshot() === "");
-  appUI(`tell menu bar item "Рабочая площадка" of menu bar 1
-    click
-    click menu item "Открыть KOWRK" of menu 1
-  end tell`);
-  await waitFor("Workspace did not reopen with the signed-in account", () => snapshot().includes("На связи"));
-  assert.deepEqual(pids(), [pid], "Reopen must reuse the original process");
-  assert.equal((logs.match(/GET \/v1\/events 101/g) ?? []).length, socketConnections, "Closing the window must preserve the WebSocket");
-
-  if (!callsOnly) await restoreAfterRelaunch();
-  console.log(callsOnly ? "Desktop UI passed: call controls and window reopen"
-    : "Desktop UI passed: attachment preview, call controls, window reopen and explicit re-login");
+    if (!callsOnly) await restoreAfterRelaunch();
+    console.log(callsOnly ? "Desktop UI passed: call controls and window reopen"
+      : "Desktop UI passed: attachment preview, call controls, window reopen and explicit re-login");
   }
   }
 } finally {
+  network?.close();
   callQuality?.close();
   peerSocket?.close();
   if (pid && pids().includes(pid)) {

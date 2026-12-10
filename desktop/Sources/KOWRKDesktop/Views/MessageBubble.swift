@@ -143,7 +143,7 @@ struct MessageBubble: View {
                     }
                     return MessageLinks.isWeb(url) ? .systemAction : .discarded
                 })
-        } else if let attachment = message.attachment, attachment.isImage,
+        } else if let attachment = message.attachment, attachment.usesInlinePreview,
                   !store.failedImages.contains(attachment.id) {
             if let picture = store.images[attachment.id] {
                 Button { store.previewFile(attachment) } label: {

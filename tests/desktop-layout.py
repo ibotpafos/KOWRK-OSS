@@ -42,9 +42,20 @@ with tempfile.TemporaryDirectory(prefix="kowrk-layout-", dir=dist) as directory:
     assert source.count("store.startListening()") == 1
     entry.write_text(source.replace("store.startListening()", "store.runLayoutFixture()"))
     store = sources / "Stores/WorkspaceStore.swift"
-    store.write_text(store.read_text() + (root / "tests/fixtures/LayoutFixture.swift").read_text())
+    source = store.read_text()
+    decode = "guard let source = CGImageSourceCreateWithURL(url as CFURL, nil)"
+    assert source.count(decode) == 1, "Update the probe when thumbnail decoding moves"
+    source = source.replace(decode, 'precondition(!Thread.isMainThread, "Chat thumbnail decoded on the main thread")\n        ' + decode)
+    store.write_text(source + (root / "tests/fixtures/LayoutFixture.swift").read_text())
     call = sources / "Services/WorkspaceCall.swift"
     call.write_text(call.read_text() + (root / "tests/fixtures/ScreenShareFixture.swift").read_text())
+    audio = sources / "Services/CallAudioDevices.swift"
+    source = audio.read_text()
+    enumerate_inputs = "let inputs = manager.inputDevices"
+    assert source.count(enumerate_inputs) == 1, "Update the probe when audio route enumeration moves"
+    audio.write_text(source.replace(enumerate_inputs,
+        'precondition(!Thread.isMainThread, "LiveKit enumerated audio devices on the main thread")\n        '
+        + enumerate_inputs))
     view = sources / "Views/ConversationView.swift"
     source, writes = re.subn(
         r"(nearBottom = value)",

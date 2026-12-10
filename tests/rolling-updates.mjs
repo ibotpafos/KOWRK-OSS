@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,39 @@ import { promisify } from "node:util";
 
 const images = [process.env.ROLLING_BLUE_IMAGE, process.env.ROLLING_GREEN_IMAGE];
 const exec = promisify(execFile);
+
+test("initial rollout can be retried until the edge is ready", async () => {
+  const runtime = await mkdtemp("/tmp/kowrk-rolling-retry-");
+  try {
+    const config = join(runtime, "fixture.env");
+    const state = join(runtime, "state");
+    const docker = join(runtime, "docker");
+    await writeFile(config, "");
+    await writeFile(docker, `#!/bin/sh
+case " $* " in
+  *" up "*) exit "$FIXTURE_UP_STATUS" ;;
+  *" http://127.0.0.1:8080/healthz "*)
+    test "$FIXTURE_EDGE_READY" = 1 || exit 1
+    printf 'X-KOWRK-API-Slot: blue\\nok\\n' ;;
+esac
+`, { mode: 0o700 });
+    await writeFile(join(runtime, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    const rollout = (status, ready = true) => exec("bash", ["deploy/rolling/rollout.sh", "init", "fixture:1"], {
+      env: { ...process.env, PATH: `${runtime}:${process.env.PATH}`, KOWRK_ROLLING_DIR: state,
+        KOWRK_ENV_FILE: config, FIXTURE_UP_STATUS: String(status), FIXTURE_EDGE_READY: ready ? "1" : "0" },
+      timeout: 5000,
+    });
+    await assert.rejects(rollout(12), { code: 12 });
+    await assert.rejects(readFile(join(state, "control", "active")), { code: "ENOENT" });
+    await assert.rejects(rollout(0, false), { code: 1 });
+    await assert.rejects(readFile(join(state, "control", "active")), { code: "ENOENT" });
+    assert.match((await rollout(0)).stdout, /Initial API: blue/);
+    assert.equal(await readFile(join(state, "control", "active"), "utf8"), "blue\n");
+    await assert.rejects(rollout(0));
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
 
 test("edge changes API slots while an existing browser call keeps signaling", {
   skip: images.some(value => !value),

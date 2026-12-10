@@ -84,6 +84,7 @@ final class WorkspaceStore {
     private(set) var transcripts: [String: String] = [:]
     private(set) var transcriptErrors: [String: String] = [:]
     private var downloads: [String: Download] = [:]
+    private static let thumbnailQueue = DispatchQueue(label: "kowrk.chat.thumbnails", qos: .userInitiated)
     // shortcut: small thumbnails are cached until logout; originals live only while previewing.
     private(set) var images: [String: NSImage] = [:]
     private(set) var failedImages: Set<String> = []
@@ -103,6 +104,10 @@ final class WorkspaceStore {
     var notice: String?
     var revealChat: ((String) -> Void)?
     var showsSettings = false
+    enum Profile { case account, contact }
+    var profile: Profile?
+    var showsProfile: Bool { profile == .account || (profile == .contact && activeChat?.peer_id != nil) }
+    var canPlaceCall: Bool { connected && call.conversationID == nil && incomingCall == nil }
     private(set) var results: [Message] = []
     private var searchQuery = ""
     private var jump: [String: Int64] = [:]
@@ -425,14 +430,22 @@ final class WorkspaceStore {
         waitingForAnswer = false
         let ring = managedCall
         managedCall = nil
-        if !transferred, let ring, pendingRing?.id != ring.id { sendCallAction("end", for: ring) }
+        if !transferred, let ring, pendingRing?.id != ring.id { confirmCallEnd(ring) }
+    }
+
+    private func confirmCallEnd(_ ring: Ring) {
+        sendCallAction("end", for: ring, requestID: "end-\(ring.id)")
     }
 
     private func callResponse(_ event: CoreEvent) {
+        if event.request_id?.hasPrefix("end-") == true {
+            if event.message != nil { notice = "Не удалось подтвердить завершение звонка на сервере" }
+            return
+        }
         if let ring = pendingRing, event.request_id == "ring-\(ring.id)" {
             pendingRing = nil
             if managedCall?.id != ring.id {
-                if event.message == nil { sendCallAction("end", for: ring) }
+                if event.message == nil { confirmCallEnd(ring) }
                 return
             }
             if let error = event.message {
@@ -520,6 +533,7 @@ final class WorkspaceStore {
 
     func select(_ id: String?) {
         guard id != "team" else { return }
+        profile = nil
         selected = id
         guard let id else { return }
         clearUnread(id)
@@ -550,7 +564,7 @@ final class WorkspaceStore {
     }
 
     func markRead(_ id: String, through seq: Int64) {
-        guard connected, !showsSettings, selected == id, seq > sentReads[id, default: 0],
+        guard connected, !showsSettings, (!showsProfile || call.showsStage), selected == id, seq > sentReads[id, default: 0],
               bridge?.send(Command(type: "read", conversation_id: id, seq: seq)) == true else { return }
         sentReads[id] = seq
         clearUnread(id)
@@ -568,7 +582,7 @@ final class WorkspaceStore {
 
     private func isViewing(_ id: String) -> Bool {
         NSApp.isActive && NSApp.keyWindow?.identifier?.rawValue == "workspace"
-            && selected == id && !call.showsStage && !showsSettings
+            && selected == id && !call.showsStage && !showsSettings && !showsProfile
     }
 
     private func playMessageSound(_ sound: NSSound?) {
@@ -615,6 +629,7 @@ final class WorkspaceStore {
     func open(_ message: Message) {
         let id = message.conversation_id
         guard conversations.contains(where: { $0.id == id }) else { return }
+        profile = nil
         selected = id
         clearUnread(id)
         if load(id, before: message.seq + 1, replacing: true) {
@@ -737,7 +752,7 @@ final class WorkspaceStore {
     }
 
     func previewImage(_ attachment: Message.Attachment) {
-        guard attachment.isImage, images[attachment.id] == nil else { return }
+        guard attachment.usesInlinePreview, images[attachment.id] == nil else { return }
         downloadPreview(attachment)
     }
 
@@ -773,7 +788,7 @@ final class WorkspaceStore {
     }
 
     // Decode a downscaled copy: full-size photos can be tens of megabytes.
-    private static func thumbnail(at url: URL) -> NSImage? {
+    private nonisolated static func thumbnail(at url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -781,12 +796,39 @@ final class WorkspaceStore {
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: 320,
         ]
-        guard let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return NSImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private func finishPreview(_ attachment: Message.Attachment, at url: URL) {
+        if filePreview?.id == attachment.id { previewFiles[attachment.id] = url }
+        else { try? FileManager.default.removeItem(at: url) }
     }
 
     private func finishDownload(_ event: CoreEvent) {
-        guard let id = event.request_id, let target = downloads.removeValue(forKey: id) else { return }
+        guard let id = event.request_id, let target = downloads[id] else { return }
+        if event.message == nil, let attachment = target.preview, attachment.usesInlinePreview,
+           images[attachment.id] == nil {
+            let url = target.url
+            // Keep the request registered until decoding finishes to deduplicate downloads and handle sign-out.
+            Self.thumbnailQueue.async { [weak self] in
+                let pixels = Self.thumbnail(at: url)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.downloads.removeValue(forKey: id) != nil else {
+                        try? FileManager.default.removeItem(at: url)
+                        return
+                    }
+                    if let pixels {
+                        self.images[attachment.id] = NSImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
+                        self.failedImages.remove(attachment.id)
+                    } else {
+                        self.failedImages.insert(attachment.id)
+                    }
+                    self.finishPreview(attachment, at: url)
+                }
+            }
+            return
+        }
+        downloads[id] = nil
         if let transcription = target.transcription {
             let voice = transcription.id
             if let error = event.message {
@@ -818,22 +860,13 @@ final class WorkspaceStore {
             }
         }
         if let attachment = target.preview {
-            let active = filePreview?.id == attachment.id
             if let error = event.message {
                 try? FileManager.default.removeItem(at: target.url)
-                if active { previewError = error }
+                if filePreview?.id == attachment.id { previewError = error }
                 if attachment.isImage, images[attachment.id] == nil { failedImages.insert(attachment.id) }
-                return
+            } else {
+                finishPreview(attachment, at: target.url)
             }
-            if attachment.isImage, images[attachment.id] == nil {
-                if let picture = Self.thumbnail(at: target.url) {
-                    images[attachment.id] = picture
-                    failedImages.remove(attachment.id)
-                }
-                else { failedImages.insert(attachment.id) }
-            }
-            if active { previewFiles[attachment.id] = target.url }
-            else { try? FileManager.default.removeItem(at: target.url) }
             return
         }
         if let error = event.message { notice = error }
@@ -866,6 +899,12 @@ final class WorkspaceStore {
         return true
     }
 
+    private func resumeHistory(in id: String) {
+        guard connected, selected == id, let history = histories[id],
+              !history.loaded || history.catchup != nil else { return }
+        load(id, after: history.catchup)
+    }
+
     private func merge(_ messages: [Message], into id: String) {
         histories[id, default: History()].messages.mergeHistory(messages)
         guard !pending.isEmpty else { return }
@@ -889,6 +928,7 @@ final class WorkspaceStore {
                 call.notes.clearResult()
                 dismissIncomingCall()
                 connected = false
+                profile = nil
                 selected = nil
                 people = []
                 conversations = []
@@ -1025,49 +1065,9 @@ final class WorkspaceStore {
         case "direct_call_response":
             callResponse(event)
         case "connection":
-            if connected, event.connected != true {
-                DiagnosticLog.shared.record(.workspaceDisconnected)
-            }
-            connected = event.connected == true
-            if !connected { dismissIncomingCall() }
-            if connected {
-                if let ring = managedCall, waitingForAnswer, let attempt = call.attempt {
-                    sendCallAction("ticket", for: ring, requestID: attempt)
-                }
-                failedImages.removeAll()
-                refresh()
-                if let selected, let cursor = histories[selected]?.catchup { load(selected, after: cursor) }
-            } else {
-                sentReads = [:]
-                presenceUpdates = [:]
-                directoryPresenceReady = false
-                let loaded = histories.keys.filter { histories[$0]?.loaded == true }
-                for id in loaded where histories[id]?.catchup == nil {
-                    let cursor = histories[id]?.messages.last?.seq ?? 0
-                    histories[id]?.catchup = cursor
-                }
-            }
+            receiveConnection(event)
         case "history":
-            guard let id = event.conversation_id, let messages = event.messages,
-                  let requestID = event.request_id, histories[id]?.requestID == requestID else { return }
-            merge(messages, into: id)
-            histories[id]?.loaded = true
-            histories[id]?.requestID = nil
-            histories[id]?.before = nil
-            if let seq = jump[id] {
-                jump[id] = nil
-                histories[id]?.more = messages.count == 50
-                histories[id]?.catchup = seq
-                if history(in: id).messages.containsSequence(seq) { histories[id]?.focusSequence = seq }
-            } else if let cursor = event.after {
-                let next = messages.last?.seq ?? cursor
-                let more = messages.count == 50 && next > cursor
-                histories[id]?.catchup = more ? next : nil
-                if more { load(id, after: next) }
-            } else {
-                histories[id]?.more = messages.count == 50
-                if event.before == nil, connected, let cursor = histories[id]?.catchup { load(id, after: cursor) }
-            }
+            receiveHistory(event)
         case "search":
             guard let query = event.query, query == searchQuery else { return }
             if let error = event.message {
@@ -1080,6 +1080,7 @@ final class WorkspaceStore {
                   histories[id]?.requestID == requestID else { return }
             histories[id]?.requestID = nil
             histories[id]?.error = event.message
+            if histories[id]?.before != nil, histories[id]?.catchup != nil { resumeHistory(in: id) }
         case "read_error":
             if let id = event.conversation_id, sentReads[id] == event.seq { sentReads[id] = nil }
         case "queued", "restored_pending":
@@ -1149,72 +1150,123 @@ final class WorkspaceStore {
             notice = event.message
         case "wire":
             guard let wire = event.event else { return }
-            switch wire.type {
-            case "checklist":
-                if case let .message(message) = wire.message { mergeChecklistUpdate(message) }
-            case "message":
-                if case let .message(message) = wire.message {
-                    let id = message.conversation_id
-                    guard id != "team" else { return }
-                    let fresh = histories[id]?.messages.containsSequence(message.seq) != true
-                    if fresh, message.seq > (histories[id]?.messages.last?.seq ?? 0),
-                       !pending.contains(where: { $0.id == message.client_id }) {
-                        histories[id, default: History()].latestArrival = message.client_id
+            receiveWire(wire)
+        default: break
+        }
+    }
+
+    private func receiveConnection(_ event: CoreEvent) {
+        if connected, event.connected != true {
+            DiagnosticLog.shared.record(.workspaceDisconnected)
+        }
+        connected = event.connected == true
+        if !connected { dismissIncomingCall() }
+        if connected {
+            if let ring = managedCall, waitingForAnswer, let attempt = call.attempt {
+                sendCallAction("ticket", for: ring, requestID: attempt)
+            }
+            failedImages.removeAll()
+            refresh()
+            if let selected { resumeHistory(in: selected) }
+        } else {
+            sentReads = [:]
+            presenceUpdates = [:]
+            directoryPresenceReady = false
+            let loaded = histories.keys.filter { histories[$0]?.loaded == true }
+            for id in loaded where histories[id]?.catchup == nil {
+                let cursor = histories[id]?.messages.last?.seq ?? 0
+                histories[id]?.catchup = cursor
+            }
+        }
+    }
+
+    private func receiveHistory(_ event: CoreEvent) {
+        guard let id = event.conversation_id, let messages = event.messages,
+              let requestID = event.request_id, histories[id]?.requestID == requestID else { return }
+        merge(messages, into: id)
+        histories[id]?.loaded = true
+        histories[id]?.requestID = nil
+        histories[id]?.before = nil
+        if let seq = jump[id] {
+            jump[id] = nil
+            histories[id]?.more = messages.count == 50
+            histories[id]?.catchup = seq
+            if history(in: id).messages.containsSequence(seq) { histories[id]?.focusSequence = seq }
+        } else if let cursor = event.after {
+            let next = messages.last?.seq ?? cursor
+            let more = messages.count == 50 && next > cursor
+            histories[id]?.catchup = more ? next : nil
+        } else {
+            histories[id]?.more = messages.count == 50
+        }
+        resumeHistory(in: id)
+    }
+
+    private func receiveWire(_ wire: CoreEvent.Wire) {
+        switch wire.type {
+        case "checklist":
+            if case let .message(message) = wire.message { mergeChecklistUpdate(message) }
+        case "message":
+            if case let .message(message) = wire.message {
+                let id = message.conversation_id
+                guard id != "team" else { return }
+                let fresh = histories[id]?.messages.containsSequence(message.seq) != true
+                if fresh, message.seq > (histories[id]?.messages.last?.seq ?? 0),
+                   !pending.contains(where: { $0.id == message.client_id }) {
+                    histories[id, default: History()].latestArrival = message.client_id
+                }
+                if fresh, message.sender.id != user?.id {
+                    let viewing = isViewing(id)
+                    let muted = isMuted(id)
+                    let sound = ChatNotification.incomingSound(enabled: chatSoundsEnabled, muted: muted, viewing: viewing)
+                    if sound == .inApp { playMessageSound(receivedSound) }
+                    if !viewing, !muted {
+                        let notice = "message-\(id)-\(message.seq)"
+                        shownNotifications[notice] = message.seq
+                        notifications.show(id: notice,
+                                           title: message.sender.name,
+                                           body: message.kind == "voice" ? "Голосовое сообщение" :
+                                               message.kind == "file" ? "Новое вложение" : "Новое сообщение",
+                                           audible: sound == .system)
                     }
-                    if fresh, message.sender.id != user?.id {
-                        let viewing = isViewing(id)
-                        let muted = isMuted(id)
-                        let sound = ChatNotification.incomingSound(enabled: chatSoundsEnabled, muted: muted, viewing: viewing)
-                        if sound == .inApp { playMessageSound(receivedSound) }
-                        if !viewing, !muted {
-                            let notice = "message-\(id)-\(message.seq)"
-                            shownNotifications[notice] = message.seq
-                            notifications.show(id: notice,
-                                               title: message.sender.name,
-                                               body: message.kind == "voice" ? "Голосовое сообщение" :
-                                                   message.kind == "file" ? "Новое вложение" : "Новое сообщение",
-                                               audible: sound == .system)
-                        }
-                        if !viewing, let index = conversations.firstIndex(where: { $0.id == id }) {
-                            conversations[index].unread = (conversations[index].unread ?? 0) + 1
-                            updateBadge()
-                        }
+                    if !viewing, let index = conversations.firstIndex(where: { $0.id == id }) {
+                        conversations[index].unread = (conversations[index].unread ?? 0) + 1
+                        updateBadge()
                     }
-                    bump(id, at: message.created_at)
-                    merge([message], into: message.conversation_id)
-                    if !conversations.contains(where: { $0.id == message.conversation_id }) { refresh() }
                 }
-            case "read":
-                if let id = wire.conversation_id, let seq = wire.seq,
-                   let reader = wire.reader_id, reader != user?.id {
-                    rememberPeerRead(seq, in: id)
-                }
-            case "presence":
-                if let id = wire.user_id, id != user?.id, let online = wire.online {
-                    presenceUpdates[id] = Presence(online: online, lastSeen: wire.last_seen)
-                }
-            case "direct_call":
-                handleDirectCall(wire)
-            case "call":
-                guard let id = wire.conversation_id, id != "team" else { return }
-                if let index = conversations.firstIndex(where: { $0.id == wire.conversation_id }) {
-                    conversations[index].call_active = wire.active == true
+                bump(id, at: message.created_at)
+                merge([message], into: message.conversation_id)
+                if !conversations.contains(where: { $0.id == message.conversation_id }) { refresh() }
+            }
+        case "read":
+            if let id = wire.conversation_id, let seq = wire.seq,
+               let reader = wire.reader_id, reader != user?.id {
+                rememberPeerRead(seq, in: id)
+            }
+        case "presence":
+            if let id = wire.user_id, id != user?.id, let online = wire.online {
+                presenceUpdates[id] = Presence(online: online, lastSeen: wire.last_seen)
+            }
+        case "direct_call":
+            handleDirectCall(wire)
+        case "call":
+            guard let id = wire.conversation_id, id != "team" else { return }
+            if let index = conversations.firstIndex(where: { $0.id == wire.conversation_id }) {
+                conversations[index].call_active = wire.active == true
+            } else {
+                refresh()
+            }
+            guard incomingRingID == nil, connected, incomingAlert.receive(id, active: wire.active == true,
+                                                    incoming: wire.incoming == true,
+                                                    currentCall: call.conversationID) else { return }
+            showIncomingCall()
+        case "error":
+            if case let .error(error) = wire.message {
+                if let index = pending.firstIndex(where: { $0.id == wire.client_id }) {
+                    pending[index].error = error
                 } else {
-                    refresh()
+                    notice = error
                 }
-                guard incomingRingID == nil, connected, incomingAlert.receive(id, active: wire.active == true,
-                                                        incoming: wire.incoming == true,
-                                                        currentCall: call.conversationID) else { return }
-                showIncomingCall()
-            case "error":
-                if case let .error(error) = wire.message {
-                    if let index = pending.firstIndex(where: { $0.id == wire.client_id }) {
-                        pending[index].error = error
-                    } else {
-                        notice = error
-                    }
-                }
-            default: break
             }
         default: break
         }

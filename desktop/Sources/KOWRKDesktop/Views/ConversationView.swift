@@ -46,17 +46,27 @@ struct ConversationView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            conversation {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    proxy.scrollTo("history-end", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private func conversation(jumpToLatest: @escaping () -> Void) -> some View {
         history
-        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .safeAreaInset(edge: .top, spacing: 0) { header(jumpToLatest: jumpToLatest) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ChatComposer(chatID: chat.id, store: store, composing: $composing)
                 .overlay(alignment: .topTrailing) {
                     if !nearBottom {
                         Button("К последнему сообщению", systemImage: "arrow.down", action: jumpToLatest)
                             .labelStyle(.iconOnly)
-                            .controlSize(.large)
-                            .buttonBorderShape(.circle)
-                            .workspaceGlassButton()
+                            .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+                            .workspaceGlass(in: Circle(), interactive: true)
+                            .accessibilityIdentifier("chat-jump-to-latest")
                             .help("К последнему сообщению")
                             .padding(.trailing, WorkspaceTheme.chatInset)
                             .padding(.bottom, 6)
@@ -71,7 +81,7 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder private var header: some View {
+    @ViewBuilder private func header(jumpToLatest: @escaping () -> Void) -> some View {
         if let hidePanel {
             HStack {
                 Label(chat.title, systemImage: "bubble.left")
@@ -81,15 +91,18 @@ struct ConversationView: View {
                 Spacer()
                 Button("Свернуть чат", systemImage: "minus", action: hidePanel)
                     .labelStyle(.iconOnly)
+                    .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
                     .help("Свернуть чат · Esc")
             }
-            .padding(12)
+            .padding(.leading, 14)
+            .padding(.trailing, 4)
             .workspaceGlass(in: Capsule())
             .padding(WorkspaceTheme.chatInset)
         } else {
             ChatHeader(chat: chat, presence: store.presence(for: chat), query: $search,
                        refresh: retryHistory, latest: jumpToLatest,
-                       callEnabled: store.connected && store.call.conversationID == nil && store.incomingCall == nil,
+                       callEnabled: store.canPlaceCall,
+                       openProfile: { store.profile = .contact },
                        placeCall: { store.placeCall(chat.id, video: $0) },
                        protectedCall: { store.promptProtectedCall(chat.id) },
                        sendCallLink: { store.sendCallLink(chat.id) },
@@ -181,13 +194,19 @@ struct ConversationView: View {
                             }
                             .transition(arrivalTransition)
                         }
+                        Color.clear
+                            .frame(height: 0)
+                            .padding(.bottom, WorkspaceTheme.chatInset)
+                            .id("history-end")
+                            .accessibilityHidden(true)
                     }
                     .scrollTargetLayout()
                     .frame(maxWidth: .infinity)
-                    .padding(WorkspaceTheme.chatInset)
+                    .padding([.top, .horizontal], WorkspaceTheme.chatInset)
                     .animation(query.isEmpty && nearBottom ? arrivalAnimation : nil, value: chatHistory.latestArrival)
                 }
             }
+            .accessibilityIdentifier("chat-history-scroll")
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
             .scrollPosition($scroll)
@@ -227,11 +246,10 @@ struct ConversationView: View {
                 }
             }
             if noMatches {
-                ContentUnavailableView("Ничего не найдено", systemImage: "magnifyingglass")
+                WorkspaceStateLabel(title: "Ничего не найдено", symbol: "magnifyingglass")
             } else if messages.isEmpty && pending.isEmpty && !chatHistory.loading && chatHistory.error == nil {
-                ContentUnavailableView {
-                    Label("Сообщений пока нет", systemImage: "bubble.left")
-                } actions: {
+                VStack(spacing: 14) {
+                    WorkspaceStateLabel(title: "Сообщений пока нет", symbol: "bubble.left")
                     Button("Написать сообщение") { composing = true }
                         .workspaceGlassButton()
                 }
@@ -249,12 +267,6 @@ struct ConversationView: View {
     private func retryHistory() {
         if chatHistory.before != nil { olderAnchor = visibility.ids.min() }
         store.retryHistory(in: chat.id)
-    }
-
-    private func jumpToLatest() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-            scroll.scrollTo(edge: .bottom)
-        }
     }
 
     private func scheduleVisibleRead() {

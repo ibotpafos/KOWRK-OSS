@@ -7,6 +7,7 @@ struct ChatHeader: View {
     let refresh: () -> Void
     let latest: () -> Void
     let callEnabled: Bool
+    let openProfile: () -> Void
     let placeCall: (Bool) -> Void
     let protectedCall: () -> Void
     let sendCallLink: () -> Void
@@ -18,27 +19,27 @@ struct ChatHeader: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
-                HStack(spacing: 9) {
-                    WorkspaceAvatar(name: chat.title, team: chat.isTeam, size: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(chat.title).font(.headline).lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                        subtitle
-                            .font(.caption)
-                            .lineLimit(1)
+                Group {
+                    if chat.peer_id != nil {
+                        Button(action: openProfile) { identity }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(Color.primary)
+                            .workspaceGlass(in: Capsule(), interactive: true)
+                            .help("Профиль собеседника")
+                            .accessibilityIdentifier("chat-contact-profile")
+                    } else {
+                        identity.workspaceGlass(in: Capsule())
                     }
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 46)
-                .workspaceGlass(in: Capsule())
+                .layoutPriority(1)
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 12)
                     .frame(height: 46)
                     .contentShape(Rectangle())
                     .gesture(WindowDragGesture())
                     .allowsWindowActivationEvents(true)
 
-                HStack(spacing: 12) {
+                WorkspaceActionBar {
                     Group {
                         Button("Позвонить", systemImage: "phone") { placeCall(false) }.help("Позвонить")
                         Button("Видеозвонок", systemImage: "video") { placeCall(true) }.help("Видеозвонок")
@@ -46,6 +47,7 @@ struct ChatHeader: View {
                     .disabled(!callEnabled)
                     Button("Поиск в чате", systemImage: "magnifyingglass", action: toggleSearch)
                         .keyboardShortcut("f")
+                        .accessibilityIdentifier("chat-search-toggle")
                         .help("Поиск в чате · ⌘F")
                     Menu("Действия чата", systemImage: "ellipsis") {
                         Button("Отправить ссылку на звонок", systemImage: "paperplane", action: sendCallLink)
@@ -58,18 +60,15 @@ struct ChatHeader: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+                    .frame(minWidth: 44)
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .frame(height: 46)
-                .workspaceGlass(in: Capsule(), interactive: true)
-                .layoutPriority(1)
+                .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             if showsSearch {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                WorkspaceSearchBar {
                     TextField("Поиск в загруженных сообщениях", text: $query)
                         .textFieldStyle(.plain)
                         .accessibilityIdentifier("chat-search-field")
@@ -77,11 +76,9 @@ struct ChatHeader: View {
                         .defaultFocus($searching, true)
                         .onExitCommand(perform: toggleSearch)
                     Button("Закрыть поиск", systemImage: "xmark", action: toggleSearch)
-                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .workspaceGlass(in: Capsule(), interactive: true)
                 .transition(.opacity.combined(with: .offset(y: -5)))
             }
         }
@@ -92,7 +89,34 @@ struct ChatHeader: View {
         .padding(.bottom, 5)
     }
 
-    @ViewBuilder private var subtitle: some View {
+    private var identity: some View {
+        HStack(spacing: 9) {
+            WorkspaceAvatar(name: chat.title, team: chat.isTeam, size: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(chat.title).font(.headline).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("chat-header-title")
+                ChatPresenceLabel(chat: chat, presence: presence)
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 46)
+        .contentShape(Capsule())
+    }
+
+    private func toggleSearch() {
+        showsSearch.toggle()
+        if showsSearch { searching = true } else { query = "" }
+    }
+}
+
+struct ChatPresenceLabel: View {
+    let chat: Conversation
+    let presence: Presence?
+
+    var body: some View {
         if chat.call_active {
             Text("Идёт звонок").foregroundStyle(WorkspaceTheme.online)
         } else if let presence {
@@ -113,8 +137,4 @@ struct ChatHeader: View {
         }
     }
 
-    private func toggleSearch() {
-        showsSearch.toggle()
-        if showsSearch { searching = true } else { query = "" }
-    }
 }

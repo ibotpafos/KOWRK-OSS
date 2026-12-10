@@ -62,13 +62,17 @@ struct ChecklistComposer: View {
             HStack {
                 if sending { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Отмена") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(sending)
-                Button("Отправить") { store.submitChecklist(draft, in: chatID, requestID: requestID) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!draft.valid || !store.connected || sending)
-                    .accessibilityIdentifier("checklist-send")
+                WorkspaceActionBar {
+                    Button("Отмена") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(sending)
+                    Button("Отправить") { store.submitChecklist(draft, in: chatID, requestID: requestID) }
+                        .foregroundStyle(WorkspaceTheme.accent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!draft.valid || !store.connected || sending)
+                        .accessibilityIdentifier("checklist-send")
+                }
+                .buttonStyle(WorkspaceActionButtonStyle())
             }
         }
         .padding(20)

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ConversationSidebar: View {
@@ -26,7 +27,7 @@ struct ConversationSidebar: View {
             conversationList
             footer
         }
-        .background(WorkspaceTheme.sidebar)
+        .background(WorkspaceTheme.sidebar, in: .rect(cornerRadius: WorkspaceTheme.chatPanelRadius))
         .task(id: search) {
             let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
             guard query.count >= 2, store.user != nil else {
@@ -40,10 +41,7 @@ struct ConversationSidebar: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+        WorkspaceSearchBar {
             TextField("Поиск по чатам и сообщениям", text: $search)
                 .textFieldStyle(.plain)
                 .accessibilityIdentifier("sidebar-search-field")
@@ -58,13 +56,10 @@ struct ConversationSidebar: View {
                     searchFocused = true
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .workspacePanel(radius: 16)
     }
 
     private var conversationList: some View {
@@ -86,57 +81,68 @@ struct ConversationSidebar: View {
             }
             ForEach(entries) { chat in
                 let last = store.lastMessage(chat.id)
-                HStack(spacing: 10) {
-                    WorkspaceAvatar(name: chat.title, team: chat.isTeam, size: 38)
+                let selected = store.selected == chat.id
+                HStack(spacing: 12) {
+                    WorkspaceAvatar(name: chat.title, team: chat.isTeam, size: 36)
                         .overlay(alignment: .bottomTrailing) {
                             if store.presence(for: chat)?.online == true {
                                 Circle().fill(WorkspaceTheme.online)
-                                    .overlay { Circle().strokeBorder(WorkspaceTheme.sidebar, lineWidth: 2) }
+                                    .overlay {
+                                        Circle().strokeBorder(selected ? WorkspaceTheme.selected : WorkspaceTheme.sidebar, lineWidth: 2)
+                                    }
                                     .frame(width: 11, height: 11)
                                     .accessibilityLabel("В сети")
                             }
                         }
-                        .overlay(alignment: .topTrailing) {
-                            if chat.unreadCount > 0 {
-                                UnreadBadge(count: chat.unreadCount).offset(x: 4, y: -4)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(chat.title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                                .accessibilityIdentifier("sidebar-chat-title-\(chat.id)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if store.isPinned(chat.id) {
+                                Image(systemName: "pin.fill").accessibilityLabel("Закреплён")
+                            }
+                            if store.isMuted(chat.id) {
+                                Image(systemName: "bell.slash").accessibilityLabel("Уведомления отключены")
+                            }
+                            if let last {
+                                Text(last.date, style: .time)
+                                    .monospacedDigit()
+                                    .fixedSize()
+                                    .accessibilityIdentifier("sidebar-chat-time-\(chat.id)")
                             }
                         }
-                    VStack(alignment: .leading, spacing: 2) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 5) {
-                                Text(chat.title).fontWeight(.medium).lineLimit(1)
-                                if store.isPinned(chat.id) {
-                                    Image(systemName: "pin.fill").accessibilityLabel("Закреплён")
-                                }
-                                if store.isMuted(chat.id) {
-                                    Image(systemName: "bell.slash").accessibilityLabel("Уведомления отключены")
-                                }
-                                Spacer(minLength: 2)
-                                if let last {
-                                    Text(last.date, style: .time)
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize()
-                                }
-                            }
-                            Text(chat.title).fontWeight(.medium).lineLimit(1)
-                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                         let draft = store.draft(in: chat.id).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !chat.call_active, !draft.isEmpty {
-                            Text("Черновик: \(draft)")
+                        HStack(spacing: 6) {
+                            Text(chat.call_active ? "Идёт звонок" : draft.isEmpty ? last?.preview ?? "Переписка" : "Черновик: \(draft)")
                                 .font(.caption)
-                                .foregroundStyle(WorkspaceTheme.accent)
+                                .foregroundStyle(chat.call_active ? WorkspaceTheme.online : draft.isEmpty ? .secondary : WorkspaceTheme.accent)
                                 .lineLimit(1)
-                        } else {
-                            Text(chat.call_active ? "Идёт звонок" : last?.preview ?? "Переписка")
-                                .font(.caption)
-                                .foregroundStyle(chat.call_active ? WorkspaceTheme.online : .secondary)
-                                .lineLimit(1)
+                                .accessibilityIdentifier("sidebar-chat-preview-\(chat.id)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if chat.unreadCount > 0 {
+                                UnreadBadge(count: chat.unreadCount).fixedSize()
+                            }
                         }
                     }
                 }
-                .padding(.vertical, 5)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(selected ? WorkspaceTheme.selected : .clear, in: .rect(cornerRadius: WorkspaceTheme.radius))
+                .padding(.horizontal, WorkspaceTheme.chatInset)
+                .padding(.vertical, 2)
+                .background {
+                    if chat.id == entries.first?.id {
+                        SidebarSelectionAppearance()
+                    }
+                }
                 .contentShape(Rectangle())
+                .listRowInsets(EdgeInsets())
                 .contextMenu {
                     Button(store.isPinned(chat.id) ? "Открепить чат" : "Закрепить чат",
                            systemImage: store.isPinned(chat.id) ? "pin.slash" : "pin") {
@@ -151,12 +157,13 @@ struct ConversationSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .tint(.gray)
+        .tint(.clear)
         .scrollContentBackground(.hidden)
         .overlay {
             if entries.isEmpty && store.results.isEmpty {
-                Text(search.isEmpty ? "Диалогов пока нет" : "Ничего не найдено")
-                    .font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
+                WorkspaceStateLabel(title: search.isEmpty ? "Диалогов пока нет" : "Ничего не найдено",
+                                    symbol: search.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass")
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -183,41 +190,73 @@ struct ConversationSidebar: View {
 
     private var footer: some View {
         VStack(spacing: 12) {
-            Button("Новый чат", systemImage: "plus", action: newConversation)
-                .buttonStyle(WorkspacePrimaryButton())
-                .help("Новый чат · ⌘N")
+            Button(action: newConversation) {
+                Label("Новый чат", systemImage: "plus")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(WorkspaceTheme.accentInk)
+                    .background(WorkspaceTheme.action, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.borderless)
+            .help("Новый чат · ⌘N")
             Divider()
             HStack(spacing: 9) {
                 if let user = store.user {
-                    WorkspaceAvatar(name: user.name, size: 30)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(user.name).fontWeight(.medium).lineLimit(1)
-                        Label {
-                            Text(store.connected ? "На связи" : "Подключение…")
-                        } icon: {
-                            Circle()
-                                .fill(store.connected ? WorkspaceTheme.online : .secondary)
-                                .frame(width: 5, height: 5)
+                    let status = store.connected ? "На связи" : "Подключение…"
+                    Button { store.profile = .account } label: {
+                        HStack(spacing: 9) {
+                            WorkspaceAvatar(name: user.name, size: 30)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(user.name).fontWeight(.medium).lineLimit(1)
+                                Label {
+                                    Text(status)
+                                } icon: {
+                                    Circle()
+                                        .fill(store.connected ? WorkspaceTheme.online : .secondary)
+                                        .frame(width: 5, height: 5)
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
                         }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(user.name)
+                    .accessibilityValue(status)
+                    .help("Мой профиль")
+                    .accessibilityIdentifier("sidebar-profile")
                 }
-                Spacer(minLength: 0)
-                Button {
-                    store.showsSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Настройки")
-                .help("Настройки · ⌘,")
+                Button("Настройки", systemImage: "gearshape") { store.showsSettings = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+                    .foregroundStyle(.secondary)
+                    .help("Настройки · ⌘,")
             }
         }
         .padding(.horizontal, WorkspaceTheme.chatInset)
         .padding(.bottom, WorkspaceTheme.chatInset)
+    }
+}
+
+private struct SidebarSelectionAppearance: NSViewRepresentable {
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ view: Marker, context: Context) {}
+
+    final class Marker: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            var ancestor = superview
+            while let view = ancestor {
+                if let list = view as? NSTableView {
+                    // The SwiftUI row draws the selection; AppKit still manages navigation.
+                    list.selectionHighlightStyle = .none
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
     }
 }

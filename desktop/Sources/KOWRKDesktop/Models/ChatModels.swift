@@ -92,6 +92,7 @@ extension Message.Attachment {
     }
 
     var isImage: Bool { imageExtension != nil }
+    var usesInlinePreview: Bool { isImage && size <= 4 * 1024 * 1024 }
 }
 
 struct Member: Decodable, Identifiable {

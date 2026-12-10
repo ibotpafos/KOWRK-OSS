@@ -56,22 +56,18 @@ struct ChatComposer: View {
                     }
                     icon("Завершить запись", symbol: "stop.fill", emphasized: true, action: finishRecording)
                 } else {
-                    icon("Прикрепить файл", symbol: "paperclip") { choosingFile = true }
+                    icon("Прикрепить файл", symbol: "paperclip", glass: true) { choosingFile = true }
                         .disabled(uploading || voice.requesting)
-                        .padding(4)
-                        .workspaceGlass(in: Circle(), interactive: true)
                     entry
                     let sending = canSendAttachment || hasDraft
                     icon(sending ? "Отправить" : "Записать голосовое сообщение",
-                         symbol: sending ? "arrow.up" : "mic", emphasized: sending,
+                         symbol: sending ? "arrow.up" : "mic", emphasized: sending, glass: true,
                          action: sending ? send : startRecording)
                         .disabled(sending ? (!canSendAttachment && !store.canSend(in: chatID)) :
                             (recordingRequest != nil || !attachments.isEmpty))
                         .keyboardShortcut(sending ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .help(sending ? (sendWithEnter ? "Отправить · ↩. Новая строка · ⇧↩" : "Отправить · ⌘↩") :
                             "Записать голосовое сообщение")
-                        .padding(4)
-                        .workspaceGlass(in: Circle(), interactive: true)
                 }
             }
             .padding(voice.startedAt == nil ? 0 : 4)
@@ -123,7 +119,7 @@ struct ChatComposer: View {
                 .textFieldStyle(.plain)
                 .accessibilityIdentifier("chat-composer-field")
                 .padding(.vertical, 8)
-                .frame(minHeight: 36)
+                .frame(minHeight: 48)
                 .focused($composing)
                 .onKeyPress(.return, phases: .down) { press in
                     if press.modifiers == .shift || (!sendWithEnter && press.modifiers.isEmpty) {
@@ -159,7 +155,7 @@ struct ChatComposer: View {
                     .padding(10)
                 }
         }
-        .padding(4)
+        .padding(.horizontal, 4)
         .workspaceGlass(in: outline)
     }
 
@@ -252,22 +248,23 @@ struct ChatComposer: View {
         }
     }
 
-    private func icon(_ title: String, symbol: String, emphasized: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    @ViewBuilder private func icon(_ title: String, symbol: String, emphasized: Bool = false, glass: Bool = false,
+                                   action: @escaping () -> Void) -> some View {
+        let button = Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: emphasized ? .semibold : .medium))
-                .foregroundStyle(emphasized ? WorkspaceTheme.accentInk : Color.primary)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(emphasized ? WorkspaceTheme.accent : Color.primary)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .frame(width: 36, height: 36)
-                .background {
-                    Circle().fill(WorkspaceTheme.action).opacity(emphasized ? 1 : 0)
-                }
+                .frame(width: glass ? 24 : nil, height: glass ? 24 : nil)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: symbol)
-                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(title)
         .help(title)
+        if glass {
+            button.workspaceGlassIconButton()
+        } else {
+            button.buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+        }
     }
 
     private func send() {

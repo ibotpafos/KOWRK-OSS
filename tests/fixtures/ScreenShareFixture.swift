@@ -9,7 +9,9 @@ extension WorkspaceCall {
         precondition(shared.echoCancellationMode == .software && shared.echoCancellation)
         precondition(!shared.autoGainControl && !shared.noiseSuppression && !shared.highpassFilter)
         let restored = screenAudioProcessing(false)
-        precondition(restored.echoCancellationMode == .automatic && restored.echoCancellation)
+        precondition(restored.echoCancellationMode == .software && restored.echoCancellation,
+                     "Stopping screen audio must not reopen the platform voice processing device")
+        precondition(restored.autoGainControlMode == .software && restored.noiseSuppressionMode == .software)
         precondition(restored.autoGainControl && restored.noiseSuppression && restored.highpassFilter)
 
         let track = await LocalVideoTrack.createBufferTrack()
@@ -24,13 +26,13 @@ extension WorkspaceCall {
         capture.forwardAudioSample(sample)
         precondition(deliveries.withLock { $0 } == 0, "Audio must stay closed before sharing")
 
-        capture.setAudioForwarding(true)
+        await capture.setAudioForwarding(true)
         capture.forwardAudioSample(sample)
         precondition(deliveries.withLock { $0 } == 1, "The original tone must reach the mixer input")
-        capture.setAudioForwarding(false)
+        await capture.setAudioForwarding(false)
         capture.forwardAudioSample(sample)
         precondition(deliveries.withLock { $0 } == 1, "The tone must stop when forwarding is paused")
-        capture.setAudioForwarding(true)
+        await capture.setAudioForwarding(true)
         capture.forwardAudioSample(sample)
         precondition(deliveries.withLock { $0 } == 2, "The tone must resume when forwarding is enabled")
 
@@ -43,6 +45,35 @@ extension WorkspaceCall {
         capture.forwardAudioSample(sample)
         precondition(deliveries.withLock { $0 } == 2, "A late sample after stop must be dropped")
         leave()
+
+        await exerciseScreenAudioWhileMixerIsBusy(track: track, sample: sample)
+    }
+
+    private func exerciseScreenAudioWhileMixerIsBusy(track: LocalVideoTrack, sample: CMSampleBuffer) async {
+        let mixerEntered = OSAllocatedUnfairLock(initialState: false)
+        let mixerTimedOut = OSAllocatedUnfairLock(initialState: false)
+        let releaseMixer = DispatchSemaphore(value: 0)
+        let capture = CallScreenCapture(capturer: track.capturer as! BufferCapturer, includesAudio: true,
+                                         sendAudio: { _ in
+            mixerEntered.withLock { $0 = true }
+            if releaseMixer.wait(timeout: .now() + 2) == .timedOut {
+                mixerTimedOut.withLock { $0 = true }
+            }
+        }, stopped: {})
+        await capture.setAudioForwarding(true)
+        nonisolated(unsafe) let input = sample
+        DispatchQueue.global().async { capture.forwardAudioSample(input) }
+        while !mixerEntered.withLock({ $0 }) { await Task.yield() }
+
+        var stopping = false
+        let stop = Task { @MainActor in
+            stopping = true
+            await capture.setAudioForwarding(false)
+        }
+        while !stopping { await Task.yield() }
+        releaseMixer.signal()
+        await stop.value
+        precondition(!mixerTimedOut.withLock { $0 }, "Stopping screen audio must not block the main actor")
     }
 
     private func makeScreenAudioTone() -> CMSampleBuffer {
