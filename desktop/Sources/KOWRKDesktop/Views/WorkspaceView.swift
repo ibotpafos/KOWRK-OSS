@@ -1,13 +1,10 @@
-import AppKit
 import SwiftUI
 
 struct WorkspaceView: View {
     let store: WorkspaceStore
     @Binding var appearance: WorkspaceAppearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var search = ""
-    @FocusState private var searchFocused: Bool
-    @State private var choosingPerson = false
+    @State private var showsConnectionHint = false
 
     var body: some View {
         @Bindable var store = store
@@ -29,10 +26,7 @@ struct WorkspaceView: View {
             }
             ZStack {
                 workspaceContent
-                    .opacity(store.showsSettings ? 0 : 1)
-                    .allowsHitTesting(!store.showsSettings)
-                    .disabled(store.showsSettings)
-                    .accessibilityHidden(store.showsSettings)
+                    .coveredByWorkspaceOverlay(store.showsSettings)
                 if store.showsSettings {
                     WorkspaceSettingsView(store: store, appearance: $appearance, sounds: store.call.sounds)
                 }
@@ -51,7 +45,22 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var workspaceContent: some View {
         if !store.initialized {
-            ProgressView("Подключаемся к KOWRK…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 12) {
+                ProgressView("Подключаемся к KOWRK…")
+                if showsConnectionHint {
+                    Text("Подключение занимает больше времени, чем обычно. Проверьте интернет или VPN. KOWRK повторяет попытку автоматически.")
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 340)
+                        .padding(.horizontal, 16)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                showsConnectionHint = true
+            }
         } else if store.user != nil {
             VStack(spacing: 0) {
                 if let error = store.call.error {
@@ -64,14 +73,11 @@ struct WorkspaceView: View {
                     .padding(.horizontal, WorkspaceTheme.inset)
                     .padding(.vertical, 6)
                 }
-                callNotesStatus
+                CallNotesStatusView(notes: store.call.notes, resumeRecording: store.call.startRecording)
                 let callID = store.call.conversationID
                 ZStack {
                     workspace
-                        .opacity(store.call.showsStage ? 0 : 1)
-                        .allowsHitTesting(!store.call.showsStage)
-                        .disabled(store.call.showsStage)
-                        .accessibilityHidden(store.call.showsStage)
+                        .coveredByWorkspaceOverlay(store.call.showsStage)
                     if store.call.showsStage, let callID {
                         WorkspaceCallPanel(store: store, chat: store.conversations.first { $0.id == callID })
                             .id(callID)
@@ -86,47 +92,6 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder private var callNotesStatus: some View {
-        let notes = store.call.notes
-        if notes.recording || notes.isPaused || notes.processing || notes.error != nil || notes.files != nil {
-            HStack(spacing: 9) {
-                if notes.recording || notes.isPaused {
-                    let duration = Duration.seconds(notes.recordingSeconds).formatted(.time(pattern: .minuteSecond))
-                    if notes.isPaused {
-                        Label("Пауза записи · \(duration). Звонок продолжается", systemImage: "pause.circle")
-                            .foregroundStyle(.orange)
-                        Button("Продолжить запись", action: store.call.startRecording)
-                    } else {
-                        Label(notes.captureWarning ? "Звук поступает не со всех дорожек · \(duration)"
-                              : "Записано \(duration)",
-                              systemImage: notes.captureWarning ? "exclamationmark.circle" : "record.circle.fill")
-                            .foregroundStyle(notes.captureWarning ? .orange : .red)
-                            .accessibilityIdentifier("call-recording-status")
-                    }
-                } else if notes.processing {
-                    ProgressView().controlSize(.small)
-                    Text("Расшифровка и итоги готовятся на Mac…")
-                } else if let error = notes.error {
-                    Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    if notes.canRetry { Button("Повторить", action: notes.retry) }
-                } else if let files = notes.files {
-                    Button("Итоги звонка") { NSWorkspace.shared.open(files.draft) }
-                    Button("Расшифровка") { NSWorkspace.shared.open(files.transcript) }
-                }
-                Spacer()
-                if !notes.recording, !notes.isPaused, let folder = notes.folder {
-                    Button("Открыть папку записи") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-                }
-                if !notes.recording && !notes.isPaused && !notes.processing {
-                    Button("Скрыть итоги", systemImage: "xmark", action: notes.clearResult)
-                        .labelStyle(.iconOnly)
-                }
-            }
-            .font(.callout)
-            .padding(8)
-        }
-    }
-
     private var workspace: some View {
         VStack(spacing: 0) {
             if let id = store.call.conversationID, !store.call.showsStage {
@@ -138,50 +103,20 @@ struct WorkspaceView: View {
                     if let room = store.call.room {
                         WorkspaceCallStatus(room: room, call: store.call)
                     }
-                    Button("Вернуться к звонку") { store.call.showsStage = true }
-                    Button("Завершить звонок", systemImage: "phone.down.fill", action: store.call.leave)
-                        .labelStyle(.iconOnly)
-                        .tint(.red)
+                    WorkspaceActionBar {
+                        Button("Вернуться к звонку") { store.call.showsStage = true }
+                        Button("Завершить звонок", systemImage: "phone.down.fill", action: store.call.leave)
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.red)
+                            .help("Завершить звонок")
+                    }
+                    .buttonStyle(WorkspaceActionButtonStyle())
                 }
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
                 Divider()
             }
-            conversations
-        }
-    }
-
-    private var conversations: some View {
-        HSplitView {
-            ConversationSidebar(store: store, search: $search, searchFocused: $searchFocused) { choosingPerson = true }
-                .frame(minWidth: 290, maxWidth: 380, maxHeight: .infinity)
-                .ignoresSafeArea(.container, edges: .top)
-            Group {
-                if let chat = store.activeChat {
-                    ConversationView(chat: chat, store: store)
-                        .id(chat.id)
-                } else {
-                    ContentUnavailableView("Выберите диалог", systemImage: "bubble.left.and.bubble.right")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .layoutPriority(1)
-            // HSplitView reserves the title bar independently for each pane.
-            .ignoresSafeArea(.container, edges: .top)
-        }
-        .ignoresSafeArea(.container, edges: .top)
-        .focusedSceneValue(\.searchConversations) { searchFocused = true }
-        .focusedSceneValue(\.startConversation) { choosingPerson = true }
-        .sheet(isPresented: $choosingPerson) {
-            NewConversationView(people: store.people) { person in
-                searchFocused = false
-                search = ""
-                store.direct(person)
-            }
-        }
-        .onDisappear {
-            search = ""
-            searchFocused = false
-            choosingPerson = false
+            WorkspaceConversationsView(store: store)
         }
     }
 
@@ -204,14 +139,27 @@ struct WorkspaceView: View {
                 }
                 Button("Отменить", action: store.cancelLogin).workspaceGlassButton()
             } else {
-                Button("Войти через gdmuz.com", systemImage: "arrow.up.right", action: store.login)
-                    .buttonStyle(WorkspacePrimaryButton())
-                    .keyboardShortcut(.defaultAction)
+                WorkspaceActionBar {
+                    Button("Войти через gdmuz.com", systemImage: "arrow.up.right", action: store.login)
+                        .foregroundStyle(WorkspaceTheme.accent)
+                        .keyboardShortcut(.defaultAction)
+                }
+                .buttonStyle(WorkspaceActionButtonStyle())
             }
         }
         .padding(28)
         .frame(width: 370, alignment: .leading)
-        .workspacePanel()
+        .workspaceGlass(in: .rect(cornerRadius: WorkspaceTheme.chatPanelRadius))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+extension View {
+    // Preserve the view's state while another panel covers it.
+    func coveredByWorkspaceOverlay(_ covered: Bool) -> some View {
+        opacity(covered ? 0 : 1)
+            .allowsHitTesting(!covered)
+            .disabled(covered)
+            .accessibilityHidden(covered)
     }
 }

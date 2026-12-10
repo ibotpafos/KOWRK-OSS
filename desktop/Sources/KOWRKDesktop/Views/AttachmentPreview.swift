@@ -15,12 +15,16 @@ struct AttachmentPreview: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Сохранить…", systemImage: "arrow.down.circle") {
-                    Task { await store.saveAttachment(attachment) }
+                WorkspaceActionBar {
+                    Button("Сохранить…", systemImage: "arrow.down.circle") {
+                        Task { await store.saveAttachment(attachment) }
+                    }
+                    .buttonStyle(WorkspaceActionButtonStyle())
+                    Button("Закрыть", systemImage: "xmark", action: { dismiss() })
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+                        .keyboardShortcut(.cancelAction)
                 }
-                Button("Закрыть", systemImage: "xmark", action: { dismiss() })
-                    .labelStyle(.iconOnly)
-                    .keyboardShortcut(.cancelAction)
             }
             .padding(12)
             Divider()
@@ -28,13 +32,15 @@ struct AttachmentPreview: View {
                 EmbeddedQuickLook(url: url)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = store.previewError {
-                ContentUnavailableView {
-                    Label("Предпросмотр недоступен", systemImage: "doc")
-                } description: {
-                    Text(error)
-                } actions: {
+                VStack(spacing: 12) {
+                    WorkspaceStateLabel(title: "Предпросмотр недоступен", symbol: "doc")
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                     Button("Повторить") { store.previewFile(attachment) }
+                        .workspaceGlassButton()
                 }
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView("Загрузка файла…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }

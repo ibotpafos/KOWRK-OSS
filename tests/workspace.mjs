@@ -268,6 +268,23 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
     assert.equal(hits[0].seq, delivered.message.seq);
     assert.equal((await search(other.token, "привет")).length, 0);
     assert.equal((await search(bob.token, "п")).length, 0);
+    {
+      const fixture = new DatabaseSync(join(data, "team.sqlite3"));
+      try {
+        const insert = fixture.prepare(
+          "INSERT INTO messages VALUES ('team', ?, ?, ?, 'text', 'Привет', NULL, ?)",
+        );
+        for (let seq = 1001; seq <= 1051; seq++) {
+          insert.run(seq, `search-team-fixture-${seq}`, alice.user.id, delivered.message.created_at + 1);
+        }
+        assert.ok((await search(bob.token, "привет")).every(message => message.conversation_id === "team"));
+        const scoped = await (await http("/v1/search?q=привет&scope=direct", bob.token)).json();
+        assert.deepEqual(scoped.map(message => message.conversation_id), [direct.id]);
+      } finally {
+        fixture.exec("DELETE FROM messages WHERE conversation='team' AND client_id LIKE 'search-team-fixture-%'");
+        fixture.close();
+      }
+    }
     assert.equal((await http("/v1/search?q=привет")).status, 401);
     assert.equal((await http("/healthz")).status, 200);
     assert.equal((await mark(other.token, file.seq)).status, 404);

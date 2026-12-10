@@ -12,21 +12,32 @@ struct WorkspaceCallPanel: View {
         Group {
             if let room = call.room {
                 ConnectedCallPanel(room: room, store: store, chat: chat)
+                    .background(WorkspaceTheme.background)
+                    .environment(\.colorScheme, .dark)
             } else {
                 VStack(spacing: 12) {
                     WorkspaceAvatar(name: chat?.title ?? "KOWRK", size: 72)
-                    Text(chat?.title ?? "Звонок").font(.title2.bold())
-                    Text(store.waitingForAnswer ? "Вызов…" : "Подключение…").foregroundStyle(.secondary)
-                    Button("К чатам", systemImage: "chevron.left") { call.showsStage = false }
-                    Button("Отменить звонок", systemImage: "phone.down.fill", action: call.leave)
-                        .keyboardShortcut(.cancelAction)
+                    Text(chat?.title ?? "Звонок")
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    Text(store.waitingForAnswer ? "Вызов…" : "Подключение…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    WorkspaceActionBar {
+                        Button("К чатам", systemImage: "chevron.left") { call.showsStage = false }
+                        Button("Отменить звонок", systemImage: "phone.down.fill", action: call.leave)
+                            .foregroundStyle(.red)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .buttonStyle(WorkspaceActionButtonStyle())
                 }
+                .padding(WorkspaceTheme.inset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(red: 0.06, green: 0.06, blue: 0.07))
-        .environment(\.colorScheme, .dark)
+        .background(WorkspaceTheme.background)
     }
 }
 
@@ -150,9 +161,16 @@ private struct ConnectedCallPanel: View {
     }
 
     private var callHeader: some View {
-        HStack(spacing: 9) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 9) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline).lineLimit(1)
+                HStack(spacing: 10) {
+                    if room.connectionState == .connected {
+                        Text("В звонке: \(room.remoteParticipants.count + 1)")
+                            .accessibilityIdentifier("call-participants")
+                    }
+                    WorkspaceCallStatus(room: room, call: call)
+                }
                 if call.encrypted {
                     Label(call.verifiedRemoteMedia ? "Поток собеседника расшифрован" : "Сквозное шифрование",
                           systemImage: "lock.shield")
@@ -162,8 +180,6 @@ private struct ConnectedCallPanel: View {
                     }
                 }
                 if room.connectionState == .connected {
-                    Text("В звонке: \(room.remoteParticipants.count + 1)")
-                        .accessibilityIdentifier("call-participants")
                     if call.sharing {
                         Label(call.sharingAudio ? "Вы показываете экран со звуком" : "Вы показываете экран",
                               systemImage: "macwindow")
@@ -173,21 +189,20 @@ private struct ConnectedCallPanel: View {
                         Text("Говорит \(name)").foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                WorkspaceCallStatus(room: room, call: call)
             }
             .font(.caption)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(.black.opacity(0.8), in: .rect(cornerRadius: 12))
-            Spacer()
-            Button("К чатам", systemImage: "chevron.left") { call.showsStage = false }
-                .buttonStyle(.bordered)
-                .background(.black.opacity(0.8), in: .rect(cornerRadius: 8))
-            Button(showsChat ? "Свернуть чат" : "Открыть чат",
-                   systemImage: showsChat ? "bubble.left.fill" : "bubble.left", action: toggleChat)
-                .buttonStyle(.bordered)
-                .background(.black.opacity(0.8), in: .rect(cornerRadius: 8))
-                .disabled(chat == nil)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .workspaceGlass(in: .rect(cornerRadius: 18))
+            Spacer(minLength: 0)
+            WorkspaceActionBar {
+                Button("К чатам", systemImage: "chevron.left") { call.showsStage = false }
+                Button(showsChat ? "Свернуть чат" : "Открыть чат",
+                       systemImage: showsChat ? "bubble.left.fill" : "bubble.left", action: toggleChat)
+                    .disabled(chat == nil)
+            }
+            .buttonStyle(WorkspaceActionButtonStyle())
+            .layoutPriority(1)
         }
     }
 
@@ -198,15 +213,18 @@ private struct ConnectedCallPanel: View {
     }
 
     private var callControls: some View {
-        HStack(spacing: 6) {
+        WorkspaceActionBar {
             Group {
                 control(call.microphone ? "Выключить микрофон" : "Включить микрофон",
-                        call.microphone ? "mic.fill" : "mic.slash", call.toggleMicrophone)
+                        call.microphone ? "mic.fill" : "mic.slash",
+                        tint: call.microphone ? .primary : .secondary, call.toggleMicrophone)
                 control(call.camera ? "Выключить камеру" : "Включить камеру",
-                        call.camera ? "video.fill" : "video.slash", call.toggleCamera)
+                        call.camera ? "video.fill" : "video.slash",
+                        tint: call.camera ? .primary : .secondary, call.toggleCamera)
             }
             .disabled(room.connectionState != .connected || !call.mediaReady)
-            control(call.sharing ? "Остановить показ" : "Показать экран", "macwindow") {
+            control(call.sharing ? "Остановить показ" : "Показать экран", "macwindow",
+                    tint: call.sharing ? WorkspaceTheme.accent : .primary) {
                 if call.sharing { call.stopSharing() } else { showsScreenShareOptions = true }
             }
             .popover(isPresented: $showsScreenShareOptions, arrowEdge: .top) {
@@ -215,32 +233,36 @@ private struct ConnectedCallPanel: View {
                         showsScreenShareOptions = false
                         call.shareScreen(includesAudio: false)
                     }
+                    .workspaceGlassButton()
                     Button("Показать со звуком") {
                         showsScreenShareOptions = false
                         call.shareScreen(includesAudio: true)
                     }
+                    .workspaceGlassButton()
                     .disabled(!call.microphone)
                     Text(call.microphone ? "При показе окна слышно всё приложение."
                          : "Для показа со звуком включите микрофон.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Отмена") { showsScreenShareOptions = false }
+                        .workspaceGlassButton()
                         .keyboardShortcut(.cancelAction)
                 }
                 .padding(14)
             }
             .disabled(!call.mediaReady || (!call.sharing && room.connectionState != .connected))
             control(call.notes.recording ? "Пауза записи" : (call.notes.isPaused ? "Продолжить запись" : "Записать звук звонка"),
-                    call.notes.recording ? "pause.circle.fill" : "record.circle") {
+                    call.notes.recording ? "pause.circle.fill" : "record.circle",
+                    tint: call.notes.recording ? .red : .primary) {
                 if call.notes.recording { confirmsPausing = true }
                 else if call.notes.isPaused { call.startRecording() }
                 else { confirmsRecording = true }
             }
-            .tint(call.notes.recording ? .red : nil)
             .disabled(call.encrypted || !call.notes.recording && (room.connectionState != .connected || call.connectedAt == nil))
             .help(call.encrypted ? "Защищённый звонок не записывается" : "Запись звука звонка")
             .accessibilityIdentifier("call-recording-toggle")
-            control(showsAudio ? "Скрыть настройки звука" : "Настройки звука", "speaker.wave.2") {
+            control(showsAudio ? "Скрыть настройки звука" : "Настройки звука", "speaker.wave.2",
+                    tint: showsAudio ? WorkspaceTheme.accent : .primary) {
                 showsAudio.toggle()
             }
             .popover(isPresented: $showsAudio, arrowEdge: .top) { audioCard }
@@ -250,12 +272,8 @@ private struct ConnectedCallPanel: View {
             }
             .disabled(room.connectionState != .connected || call.returningToMac)
             .popover(isPresented: $showsPhoneTransfer, arrowEdge: .top) { phoneTransferCard }
-            control("Выйти из звонка", "phone.down.fill", call.leave)
-                .tint(.red)
+            control("Выйти из звонка", "phone.down.fill", tint: .red, call.leave)
         }
-        .controlSize(.large)
-        .padding(6)
-        .background(.black.opacity(0.8), in: Capsule())
     }
 
     private var phoneTransferCard: some View {
@@ -268,7 +286,7 @@ private struct ConnectedCallPanel: View {
                         Button("Отправить через AirDrop", systemImage: "airdrop") {
                             airDrop.perform(withItems: [transfer.url])
                         }
-                        .buttonStyle(.borderedProminent)
+                        .workspaceGlassButton()
                         .accessibilityIdentifier("call-transfer-airdrop")
                         Text("Выберите iPhone, откройте ссылку в Safari и нажмите «Продолжить звонок».")
                             .foregroundStyle(.secondary)
@@ -284,11 +302,13 @@ private struct ConnectedCallPanel: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(transfer.url.absoluteString, forType: .string)
                     }
+                    .workspaceGlassButton()
                 } else if call.phoneTransferRequest != nil {
                     ProgressView("Создаём QR-код…")
                 } else {
                     Text(call.phoneTransferError ?? "QR-код истёк")
                     Button("Новый QR-код", action: store.transferCallToPhone)
+                        .workspaceGlassButton()
                 }
             }
             .multilineTextAlignment(.center)
@@ -304,7 +324,7 @@ private struct ConnectedCallPanel: View {
                 Spacer()
                 Button("Закрыть", systemImage: "xmark") { showsAudio = false }
                     .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
+                    .workspaceGlassButton()
                     .keyboardShortcut(.cancelAction)
                     .help("Закрыть настройки звука")
             }
@@ -359,15 +379,25 @@ private struct ConnectedCallPanel: View {
             SwiftUIVideoView(track, layoutMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
-                .clipShape(.rect(cornerRadius: 8))
+                .clipShape(.rect(cornerRadius: WorkspaceTheme.radius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: WorkspaceTheme.radius)
+                        .strokeBorder(WorkspaceTheme.hairline)
+                        .allowsHitTesting(false)
+                }
         }
     }
 
-    private func control(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: icon, action: action)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.bordered)
-            .help(title)
+    private func control(
+        _ title: String, _ icon: String, tint: Color = .primary, _ action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+        }
+        .buttonStyle(WorkspaceActionButtonStyle(iconOnly: true))
+        .accessibilityLabel(title)
+        .help(title)
     }
 }
 
@@ -387,7 +417,7 @@ struct WorkspaceCallStatus: View {
             case .excellent: return ("Сеть отличная", WorkspaceTheme.online)
             case .good: return ("Сеть хорошая", WorkspaceTheme.online)
             case .poor: return ("Сеть слабая", .orange)
-            case .lost: return ("Связь потеряна", .red)
+            case .lost: return ("Связь нестабильна", .orange)
             case .unknown: return ("Оценка сети…", .secondary)
             @unknown default: return ("Оценка сети…", .secondary)
             }

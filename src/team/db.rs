@@ -12,19 +12,25 @@ use super::{
 };
 
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db {
+    writer: Arc<Mutex<Connection>>,
+    reader: Arc<tokio::sync::Mutex<Connection>>,
+}
 
 impl Db {
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(dir.join("attachments"))?;
-        let conn = Connection::open(dir.join("team.sqlite3"))?;
+        let path = dir.join("team.sqlite3");
+        let conn = Connection::open(&path)?;
         conn.busy_timeout(std::time::Duration::from_secs(4))?;
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(std::time::Duration::from_secs(4))?;
         // Unicode-aware case folding for search; SQLite lower() only folds ASCII.
-        conn.create_scalar_function(
+        reader.create_scalar_function(
             "text_matches",
             2,
             rusqlite::functions::FunctionFlags::SQLITE_UTF8
@@ -35,15 +41,30 @@ impl Db {
                 Ok(!needle.is_empty() && text.contains(needle))
             },
         )?;
-        Ok(Self(Arc::new(Mutex::new(conn))))
+        Ok(Self {
+            writer: Arc::new(Mutex::new(conn)),
+            reader: Arc::new(tokio::sync::Mutex::new(reader)),
+        })
     }
 
     pub async fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
     ) -> ApiResult<T> {
-        let db = self.0.clone();
+        let db = self.writer.clone();
         tokio::task::spawn_blocking(move || f(&mut db.lock().expect("database mutex poisoned")))
+            .await
+            .map_err(ApiError::internal)?
+    }
+
+    pub async fn search(
+        &self,
+        sub: String,
+        query: String,
+        direct_only: bool,
+    ) -> ApiResult<Vec<StoredMessage>> {
+        let reader = self.reader.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || search(&reader, &sub, &query, direct_only))
             .await
             .map_err(ApiError::internal)?
     }
@@ -148,6 +169,31 @@ pub fn user_for_token(conn: &Connection, hash: &[u8]) -> ApiResult<User> {
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn search_does_not_hold_the_writer() {
+        let dir = std::env::temp_dir().join(format!("kowrk-db-{}", uuid::Uuid::new_v4()));
+        let db = Db::open(&dir).unwrap();
+        let reader = db.reader.lock().await;
+        let search = tokio::spawn({
+            let db = db.clone();
+            async move { db.search("member".into(), "fixture".into(), false).await }
+        });
+        let write = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            db.run(|conn| {
+                conn.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
+                Ok(())
+            }),
+        )
+        .await;
+        assert!(!search.is_finished());
+        drop(reader);
+        assert!(search.await.unwrap().unwrap().is_empty());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+        write.unwrap().unwrap();
+    }
 
     #[test]
     fn remembered_session_survives_expiry_cleanup_and_respects_access_revocation() {
@@ -521,20 +567,25 @@ pub fn history(
 }
 
 // shortcut: scan message text in the user's conversations; use an index if their histories grow.
-pub fn search(conn: &Connection, sub: &str, query: &str) -> ApiResult<Vec<StoredMessage>> {
+fn search(
+    conn: &Connection,
+    sub: &str,
+    query: &str,
+    direct_only: bool,
+) -> ApiResult<Vec<StoredMessage>> {
     let query = query.trim();
     if query.chars().count() < 2 || query.len() > 200 {
         return Ok(vec![]);
     }
     let sql = format!(
         "{SELECT_MESSAGE} WHERE m.conversation IN
-             (SELECT id FROM conversations WHERE id='team' OR a=?2 OR b=?2)
+             (SELECT id FROM conversations WHERE (?3=0 AND id='team') OR a=?2 OR b=?2)
          AND m.text IS NOT NULL AND text_matches(m.text, ?1)
          ORDER BY m.created_at DESC, m.seq DESC, m.rowid LIMIT 50"
     );
     Ok(conn
         .prepare(&sql)?
-        .query_map(params![query.to_lowercase(), sub], message_row)?
+        .query_map(params![query.to_lowercase(), sub, direct_only], message_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

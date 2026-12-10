@@ -232,6 +232,14 @@ pub fn service_url(name: &str, default: &str) -> Result<Url> {
 }
 
 impl Client {
+    #[cfg(test)]
+    pub(crate) fn for_test(base: Url) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            base,
+        }
+    }
+
     pub fn new() -> Result<Self> {
         Ok(Self {
             http: reqwest::Client::builder()
@@ -279,19 +287,10 @@ impl Client {
         Ok(())
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str, token: &str) -> Result<T> {
-        decode(
-            self.http
-                .get(self.endpoint(path)?)
-                .bearer_auth(token)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await?,
-        )
-        .await
+        self.get_url(self.endpoint(path)?, token).await
     }
-    pub async fn search(&self, token: &str, query: &str) -> Result<Vec<ChatMessage>> {
-        let mut url = self.endpoint("/v1/search")?;
-        url.query_pairs_mut().append_pair("q", query);
+
+    async fn get_url<T: DeserializeOwned>(&self, url: Url, token: &str) -> Result<T> {
         decode(
             self.http
                 .get(url)
@@ -302,18 +301,24 @@ impl Client {
         )
         .await
     }
+    pub async fn search(&self, token: &str, query: &str) -> Result<Vec<ChatMessage>> {
+        let mut url = self.endpoint("/v1/search")?;
+        url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("scope", "direct");
+        self.get_url(url, token).await
+    }
     pub async fn members(&self, token: &str) -> Result<Vec<Member>> {
         self.get("/v1/members", token).await
     }
     pub async fn member(&self, token: &str, verb: &str, email: &str) -> Result<()> {
         checked(
-            self.http
-                .post(self.endpoint("/v1/members")?)
-                .bearer_auth(token)
-                .json(&serde_json::json!({ "verb": verb, "email": email }))
-                .timeout(Duration::from_secs(12))
-                .send()
-                .await?,
+            self.post_response(
+                "/v1/members",
+                token,
+                serde_json::json!({ "verb": verb, "email": email }),
+            )
+            .await?,
         )
         .await?;
         Ok(())
@@ -324,16 +329,61 @@ impl Client {
         token: &str,
         body: serde_json::Value,
     ) -> Result<T> {
-        decode(
-            self.http
-                .post(self.endpoint(path)?)
-                .bearer_auth(token)
-                .json(&body)
-                .timeout(Duration::from_secs(12))
-                .send()
-                .await?,
-        )
+        decode(self.post_response(path, token, body).await?).await
+    }
+
+    async fn post_response(
+        &self,
+        path: &str,
+        token: &str,
+        body: serde_json::Value,
+    ) -> Result<Response> {
+        Ok(self
+            .http
+            .post(self.endpoint(path)?)
+            .bearer_auth(token)
+            .json(&body)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await?)
+    }
+
+    pub(crate) async fn end_direct_call(
+        &self,
+        path: &str,
+        token: &str,
+        call_id: &str,
+    ) -> Result<()> {
+        let body = serde_json::json!({"call_id": call_id, "action": "end"});
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut delay = Duration::from_secs(1);
+            loop {
+                match self.post::<Option<()>>(path, token, body.clone()).await {
+                    Ok(_) => return Ok(()),
+                    Err(error) => {
+                        if let Some(http) = error.downcast_ref::<HttpError>() {
+                            if http.0 == StatusCode::NOT_FOUND {
+                                return Ok(());
+                            }
+                            if !http.0.is_server_error()
+                                && !matches!(
+                                    http.0,
+                                    StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+                                )
+                            {
+                                return Err(error);
+                            }
+                        } else if error.downcast_ref::<reqwest::Error>().is_none() {
+                            return Err(error);
+                        }
+                    }
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(4));
+            }
+        })
         .await
+        .context("Не удалось подтвердить завершение звонка")?
     }
 
     pub async fn upload(

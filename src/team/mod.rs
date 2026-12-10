@@ -794,6 +794,16 @@ struct Page {
 #[derive(Deserialize)]
 struct Search {
     q: String,
+    #[serde(default)]
+    scope: SearchScope,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchScope {
+    #[default]
+    All,
+    Direct,
 }
 
 async fn search(
@@ -802,7 +812,11 @@ async fn search(
     Query(body): Query<Search>,
 ) -> ApiResult<Json<Vec<StoredMessage>>> {
     team.db
-        .run(move |conn| db::search(conn, &auth.user.id, &body.q))
+        .search(
+            auth.user.id,
+            body.q,
+            matches!(body.scope, SearchScope::Direct),
+        )
         .await
         .map(Json)
 }
@@ -967,12 +981,12 @@ async fn socket_loop(
             notice = rx.recv() => {
                 let Ok(Notice {mut event,members,initiator}) = notice else { break; };
                 if members.is_some_and(|(a,b)| a != auth.user.id && b != auth.user.id) { continue; }
+                if auth.web && !matches!(&event, Event::DirectCall { .. }) { continue; }
                 if matches!(&event, Event::Presence {user_id, ..} if *user_id == auth.user.id) { continue; }
                 if let Event::Call {incoming,..} = &mut event {
                     *incoming &= initiator.as_deref() != Some(auth.user.id.as_str());
                 }
                 if lookup(&team.db, auth.hash).await.is_err() { break; }
-                if auth.web && !matches!(&event, Event::DirectCall { .. }) { continue; }
                 if !send_event(&mut socket,event).await { break; }
             }
         }

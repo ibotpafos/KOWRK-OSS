@@ -13,7 +13,7 @@ final class CallScreenCapture: NSObject, SCContentSharingPickerObserver, SCStrea
     private let sendAudio: @Sendable (AVAudioPCMBuffer) -> Void
     let includesAudio: Bool
     private let audioForwarding = OSAllocatedUnfairLock(initialState: false)
-    private var restorePlatformVoiceProcessing = false
+    private let audioQueue = DispatchQueue(label: "kowrk.call.screen-audio", qos: .userInitiated)
 
     init(capturer: BufferCapturer, includesAudio: Bool,
          sendAudio: @escaping @Sendable (AVAudioPCMBuffer) -> Void = { AudioManager.shared.mixer.capture(appAudio: $0) },
@@ -57,22 +57,22 @@ final class CallScreenCapture: NSObject, SCContentSharingPickerObserver, SCStrea
         self.stream = stream
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "kowrk.call.screen"))
         if includesAudio {
-            // Apple Voice Processing I/O can prevent system audio capture.
-            if AudioManager.shared.isPlatformVoiceProcessingAllowed {
-                try AudioManager.shared.setPlatformVoiceProcessingAllowed(false)
-                restorePlatformVoiceProcessing = true
-            }
-            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: DispatchQueue(label: "kowrk.call.screen-audio"))
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         }
         try await stream.startCapture()
     }
 
-    func setAudioForwarding(_ enabled: Bool) {
+    func setAudioForwarding(_ enabled: Bool) async {
         guard includesAudio else { return }
-        audioForwarding.withLock { forwarding in
-            guard forwarding != enabled else { return }
-            AudioManager.shared.mixer.appVolume = enabled ? 1 : 0
-            forwarding = enabled
+        await withCheckedContinuation { continuation in
+            audioQueue.async { [audioForwarding] in
+                audioForwarding.withLock { forwarding in
+                    guard forwarding != enabled else { return }
+                    AudioManager.shared.mixer.appVolume = enabled ? 1 : 0
+                    forwarding = enabled
+                }
+                continuation.resume()
+            }
         }
     }
 
@@ -81,19 +81,16 @@ final class CallScreenCapture: NSObject, SCContentSharingPickerObserver, SCStrea
     }
 
     func stop() async {
-        setAudioForwarding(false)
+        let stoppingStream = stream
+        stream = nil
         picked(nil)
         picker.remove(self)
         picker.isActive = false
-        if let stream {
-            self.stream = nil
+        await setAudioForwarding(false)
+        if let stream = stoppingStream {
             try? await stream.stopCapture()
             try? stream.removeStreamOutput(self, type: .screen)
             if includesAudio { try? stream.removeStreamOutput(self, type: .audio) }
-        }
-        if restorePlatformVoiceProcessing {
-            restorePlatformVoiceProcessing = false
-            try? AudioManager.shared.setPlatformVoiceProcessingAllowed(true)
         }
     }
 

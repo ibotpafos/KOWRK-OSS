@@ -19,13 +19,16 @@ struct NewConversationView: View {
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
 
-            TextField("Имя коллеги", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .focused($searching)
-                .disabled(people.isEmpty)
-                .onSubmit {
-                    if results.count == 1, let person = results.first { open(person) }
-                }
+            WorkspaceSearchBar {
+                TextField("Имя коллеги", text: $search)
+                    .textFieldStyle(.plain)
+                    .padding(.trailing, 10)
+                    .focused($searching)
+                    .disabled(people.isEmpty)
+                    .onSubmit {
+                        if results.count == 1, let person = results.first { open(person) }
+                    }
+            }
 
             List(results) { person in
                 Button {
@@ -44,16 +47,17 @@ struct NewConversationView: View {
             .scrollContentBackground(.hidden)
             .overlay {
                 if results.isEmpty {
-                    ContentUnavailableView(
-                        people.isEmpty ? "Коллег пока нет" : "Никого не найдено",
-                        systemImage: people.isEmpty ? "person.2" : "magnifyingglass"
+                    WorkspaceStateLabel(
+                        title: people.isEmpty ? "Коллег пока нет" : "Никого не найдено",
+                        symbol: people.isEmpty ? "person.2" : "magnifyingglass"
                     )
                 }
             }
             .frame(height: 220)
-            .workspacePanel()
+            .workspacePanel(radius: WorkspaceTheme.chatPanelRadius)
 
             Button("Отмена", action: { dismiss() })
+                .workspaceGlassButton()
                 .keyboardShortcut(.cancelAction)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }

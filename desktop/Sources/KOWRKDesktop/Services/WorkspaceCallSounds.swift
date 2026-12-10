@@ -1,9 +1,10 @@
 import AppKit
 import Observation
+import OSLog
 
 @MainActor @Observable
 final class WorkspaceCallSounds {
-    enum Cue: String, CaseIterable, Identifiable {
+    enum Cue: String, CaseIterable, Identifiable, Sendable {
         case incoming, outgoing, connected, participantJoined, participantLeft, ended
 
         var id: String { rawValue }
@@ -29,20 +30,21 @@ final class WorkspaceCallSounds {
     var effectsEnabled = UserDefaults.standard.object(forKey: "callEffectsEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(effectsEnabled, forKey: "callEffectsEnabled")
-            if !effectsEnabled { effect?.stop() }
+            if !effectsEnabled { playback.enqueue { $0.effect?.stop() } }
         }
     }
     var volume = UserDefaults.standard.object(forKey: "callSoundsVolume") as? Double ?? 0.5 {
         didSet {
             UserDefaults.standard.set(volume, forKey: "callSoundsVolume")
-            ringtone?.volume = playerVolume
-            effect?.volume = playerVolume
+            let volume = playerVolume
+            playback.enqueue {
+                $0.ringtone?.volume = volume
+                $0.effect?.volume = volume
+            }
         }
     }
 
-    private var ringtone: NSSound?
-    private var effect: NSSound?
-    private var currentCue: Cue?
+    private let playback = Playback()
     private var ringCue: Cue?
     var outputDeviceID: String? {
         didSet {
@@ -59,39 +61,70 @@ final class WorkspaceCallSounds {
     }
 
     private func restartRing() {
-        ringtone?.stop()
-        ringtone = nil
-        guard let ringCue, ringEnabled, let player = player(for: ringCue) else { return }
-        player.loops = true
-        ringtone = player
-        start(player)
-    }
-
-    func play(_ cue: Cue) {
-        guard effectsEnabled, currentCue != cue || effect?.isPlaying != true else { return }
-        preview(cue)
-    }
-
-    func preview(_ cue: Cue) {
-        guard let player = player(for: cue) else { return }
-        effect?.stop()
-        currentCue = cue
-        effect = player
-        start(player)
-    }
-
-    private func start(_ player: NSSound) {
-        if !player.play(), player.playbackDeviceIdentifier != nil {
-            player.playbackDeviceIdentifier = nil
-            _ = player.play()
+        let cue = ringEnabled ? ringCue : nil
+        let volume = playerVolume
+        let device = outputDeviceID
+        playback.enqueue {
+            $0.ringtone?.stop()
+            $0.ringtone = nil
+            guard let cue, let player = $0.player(for: cue, volume: volume, device: device) else { return }
+            player.loops = true
+            $0.ringtone = player
+            _ = $0.start(player)
         }
     }
 
-    private func player(for cue: Cue) -> NSSound? {
-        guard let url = Bundle.main.url(forResource: cue.rawValue, withExtension: "caf", subdirectory: "CallSounds"),
-              let player = NSSound(contentsOf: url, byReference: false) else { return nil }
-        player.volume = playerVolume
-        player.playbackDeviceIdentifier = outputDeviceID
-        return player
+    func play(_ cue: Cue) {
+        guard effectsEnabled else { return }
+        playEffect(cue, restart: false)
+    }
+
+    func preview(_ cue: Cue) {
+        playEffect(cue, restart: true)
+    }
+
+    private func playEffect(_ cue: Cue, restart: Bool) {
+        let volume = playerVolume
+        let device = outputDeviceID
+        playback.enqueue {
+            guard restart || $0.currentCue != cue || $0.effect?.isPlaying != true else { return }
+            let started = ContinuousClock.now
+            guard let player = $0.player(for: cue, volume: volume, device: device) else { return }
+            $0.effect?.stop()
+            $0.currentCue = cue
+            $0.effect = player
+            let playing = $0.start(player)
+            if cue == .ended {
+                Playback.logger.info("Call exit sound on worker: \(started.duration(to: .now), privacy: .public), playback started \(playing, privacy: .public)")
+            }
+        }
+    }
+
+    // The sound objects and all their operations stay on this serial queue.
+    private final class Playback: @unchecked Sendable {
+        static let logger = Logger(subsystem: "ru.generaldigits.kowrk", category: "Call")
+        private let queue = DispatchQueue(label: "kowrk.call.sounds", qos: .userInitiated)
+        var ringtone: NSSound?
+        var effect: NSSound?
+        var currentCue: Cue?
+
+        func enqueue(_ action: @escaping @Sendable (Playback) -> Void) {
+            queue.async { action(self) }
+        }
+
+        func start(_ player: NSSound) -> Bool {
+            if player.play() { return true }
+            guard player.playbackDeviceIdentifier != nil else { return false }
+            player.playbackDeviceIdentifier = nil
+            return player.play()
+        }
+
+        func player(for cue: Cue, volume: Float, device: String?) -> NSSound? {
+            guard let url = Bundle.main.url(forResource: cue.rawValue, withExtension: "caf", subdirectory: "CallSounds"),
+                  let player = NSSound(contentsOf: url, byReference: false) else { return nil }
+            player.volume = volume
+            player.playbackDeviceIdentifier = device
+            return player
+        }
     }
 }

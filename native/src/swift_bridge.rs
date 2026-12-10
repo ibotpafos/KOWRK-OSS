@@ -570,12 +570,15 @@ impl<F: Fn(Value)> Core<F> {
                             valid_conversation(&conversation_id) && conversation_id != "team",
                             "Неверный идентификатор диалога"
                         );
+                        let path = format!("/v1/conversations/{conversation_id}/ring");
+                        if action == "end" {
+                            return client
+                                .end_direct_call(&path, &token, &call_id)
+                                .await
+                                .map(|()| None);
+                        }
                         client
-                            .post(
-                                &format!("/v1/conversations/{conversation_id}/ring"),
-                                &token,
-                                json!({"call_id": call_id, "action": action}),
-                            )
+                            .post(&path, &token, json!({"call_id": call_id, "action": action}))
                             .await
                     }
                     .await;
@@ -1303,6 +1306,61 @@ mod tests {
             uploads: HashMap::new(),
             emit,
         }
+    }
+
+    #[tokio::test]
+    async fn end_call_retries_after_the_connection_drops() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut core = test_core(|event| events.borrow_mut().push(event));
+        core.client = Client::for_test(base.parse().unwrap());
+        core.session = Some(
+            serde_json::from_value(json!({
+                "token": "test-token", "user": { "id": "test-user", "name": "Test" }
+            }))
+            .unwrap(),
+        );
+        let conversation_id = uuid::Uuid::new_v4().simple().to_string();
+        let call_id = uuid::Uuid::new_v4().to_string();
+        core.command(Command::DirectCall {
+            conversation_id: conversation_id.clone(),
+            call_id: call_id.clone(),
+            request_id: "end-test".into(),
+            action: "end".into(),
+        });
+        let server = async {
+            let body = json!({"action": "end", "call_id": call_id}).to_string();
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(body.as_bytes()) {
+                    let mut chunk = [0; 1024];
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert_ne!(read, 0);
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                assert!(request.starts_with(
+                    format!("POST /v1/conversations/{conversation_id}/ring ").as_bytes()
+                ));
+                if attempt == 1 {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4\r\n\r\nnull").await.unwrap();
+                }
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, core.jobs.join_next()).1
+        })
+        .await
+        .expect("The hangup must reach the server again after a lost connection");
+        core.job(result.unwrap().unwrap());
+        assert_eq!(events.borrow()[0]["request_id"], "end-test");
+        assert!(events.borrow()[0]["message"].is_null());
     }
 
     #[test]

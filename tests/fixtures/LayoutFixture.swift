@@ -25,9 +25,9 @@ extension WorkspaceStore {
         precondition(pending.isEmpty, "Appending an acknowledged message must clear its pending entry")
         merge([message(1), message(59)], into: id)
         precondition(histories[id]?.messages.map(\.seq) == Array(1...60), "Older pages must stay sorted without duplicates")
-        exerciseImagePreview()
 
         Task { @MainActor in
+            await exerciseImagePreview()
             await WorkspaceCall().exerciseScreenStopWithoutTransport()
             try? await Task.sleep(for: .milliseconds(550))
             guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "workspace" }) ?? NSApp.windows.first
@@ -51,12 +51,13 @@ extension WorkspaceStore {
             let summary = "Scroll state writes: total=\(LayoutWriteProbe.total) insideAppKitLayout=\(LayoutWriteProbe.inside)\n"
             FileHandle.standardOutput.write(Data(summary.utf8))
             guard LayoutWriteProbe.total > 0, LayoutWriteProbe.inside == 0 else { exit(3) }
+            await exerciseThumbnailSignOut()
             print("PASS 200 layout transitions; history append and preview cleanup passed")
             NSApp.terminate(nil)
         }
     }
 
-    private func exerciseImagePreview() {
+    private func exerciseImagePreview() async {
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -64,22 +65,16 @@ extension WorkspaceStore {
         let data = bitmap.representation(using: .png, properties: [:])!
         let attachment = Message.Attachment(id: "layout-image", name: "photo.png",
                                             size: Int64(data.count), kind: "file", waveform: nil)
-        func completedDownload() -> URL {
-            let id = UUID().uuidString
-            let url = FileManager.default.temporaryDirectory.appending(path: "\(id).png")
-            try! data.write(to: url)
-            downloads[id] = Download(url: url, voice: nil, preview: attachment, transcription: nil)
-            let event = try! JSONDecoder().decode(CoreEvent.self, from: Data(
-                #"{"type":"downloaded","request_id":"\#(id)"}"#.utf8))
-            finishDownload(event)
-            return url
-        }
-        let source = completedDownload()
+        let source = completeImageDownload(attachment, data: data)
         defer { try? FileManager.default.removeItem(at: source) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while images[attachment.id] == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         precondition(images[attachment.id] != nil && !FileManager.default.fileExists(atPath: source.path),
                      "A thumbnail must not retain its downloaded original")
         filePreview = attachment
-        let preview = completedDownload()
+        let preview = completeImageDownload(attachment, data: data)
         defer { try? FileManager.default.removeItem(at: preview) }
         precondition(previewURL(attachment) == preview && FileManager.default.fileExists(atPath: preview.path),
                      "Keep the original only while Quick Look uses it")
@@ -87,6 +82,33 @@ extension WorkspaceStore {
         closePreview()
         precondition(images[attachment.id] != nil && !FileManager.default.fileExists(atPath: preview.path),
                      "Dismissing Quick Look must delete the original but keep the thumbnail")
+    }
+
+    private func completeImageDownload(_ attachment: Message.Attachment, data: Data) -> URL {
+        let id = UUID().uuidString
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(id).png")
+        try! data.write(to: url)
+        downloads[id] = Download(url: url, voice: nil, preview: attachment, transcription: nil)
+        let event = try! JSONDecoder().decode(CoreEvent.self, from: Data(
+            #"{"type":"downloaded","request_id":"\#(id)"}"#.utf8))
+        finishDownload(event)
+        return url
+    }
+
+    private func exerciseThumbnailSignOut() async {
+        let attachment = Message.Attachment(id: "layout-signout", name: "photo.png",
+                                            size: 0, kind: "file", waveform: nil)
+        let source = completeImageDownload(attachment, data: Data())
+        precondition(downloads.values.contains { $0.preview?.id == attachment.id })
+        let signOut = try! JSONDecoder().decode(CoreEvent.self, from: Data(#"{"type":"session"}"#.utf8))
+        consume(signOut)
+        await withCheckedContinuation { continuation in
+            Self.thumbnailQueue.async {
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        precondition(!FileManager.default.fileExists(atPath: source.path) && images.isEmpty && failedImages.isEmpty,
+                     "Finishing a thumbnail after sign-out must not restore images or leave temporary files")
     }
 }
 
