@@ -84,12 +84,12 @@ private struct ConnectedCallPanel: View {
     @State private var confirmsPausing = false
     @State private var showsPhoneTransfer = false
     @State private var renderingScreen = false
-    @State private var pinnedVideo: String?
     private var call: WorkspaceCall { store.call }
     private var title: String { chat?.title ?? "Звонок" }
 
     private struct RemoteVideo: Identifiable {
         let publication: TrackPublication
+        let identity: Participant.Identity?
         let participant: String
         var id: String { publication.sid.stringValue }
         var isScreen: Bool { publication.source == .screenShareVideo }
@@ -103,7 +103,7 @@ private struct ConnectedCallPanel: View {
             let name = participant.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Собеседник"
             return participant.videoTracks
                 .filter { !$0.isMuted && $0.track is VideoTrack && ($0.source == .camera || $0.source == .screenShareVideo) }
-                .map { RemoteVideo(publication: $0, participant: name) }
+                .map { RemoteVideo(publication: $0, identity: participant.identity, participant: name) }
         }
         .sorted { $0.id < $1.id }
     }
@@ -112,7 +112,7 @@ private struct ConnectedCallPanel: View {
         let videos = remoteVideo
         let cameras = videos.filter { !$0.isScreen }
         let layout = CallVideoLayout(
-            cameras: cameras.map(\.id), screens: videos.filter(\.isScreen).map(\.id), pin: pinnedVideo
+            cameras: cameras.map(\.id), screens: videos.filter(\.isScreen).map(\.id), pin: call.pinnedVideo?.track.stringValue
         )
         let featured = videos.first { $0.id == layout.featured }
         let videosByID = Dictionary(uniqueKeysWithValues: videos.map { ($0.id, $0) })
@@ -124,14 +124,11 @@ private struct ConnectedCallPanel: View {
 
             VStack(spacing: 8) {
                 callHeader
-                videoPreviews(previews, pinned: layout.pin != nil)
+                videoPreviews(previews, pinned: call.pinnedVideo != nil)
                 Spacer(minLength: 0)
                 callControls
             }
             .padding(12)
-        }
-        .onChange(of: layout.pin != pinnedVideo) { _, pinUnavailable in
-            if pinUnavailable { pinnedVideo = nil }
         }
         .overlay {
             if showsChat, let chat {
@@ -355,7 +352,7 @@ private struct ConnectedCallPanel: View {
         if pinned || !previews.isEmpty || !local.isEmpty {
             HStack(spacing: 8) {
                 if pinned {
-                    Button("Авто", systemImage: "rectangle.on.rectangle") { pinnedVideo = nil }
+                    Button("Авто", systemImage: "rectangle.on.rectangle") { call.pinnedVideo = nil }
                         .buttonStyle(WorkspaceActionButtonStyle())
                         .background(.black.opacity(0.65), in: .rect(cornerRadius: 10))
                         .accessibilityLabel("Автоматический вид")
@@ -418,7 +415,8 @@ private struct ConnectedCallPanel: View {
 
     private func videoButton(_ video: RemoteVideo, layoutMode: VideoView.LayoutMode = .fit) -> some View {
         Button {
-            pinnedVideo = video.id
+            guard let identity = video.identity else { return }
+            call.pinnedVideo = WorkspaceCall.VideoPin(participant: identity, source: video.publication.source, track: video.publication.sid)
         } label: {
             cameraTile(video.publication, layoutMode: layoutMode)
                 .overlay(alignment: .bottomLeading) {

@@ -21,13 +21,21 @@ async function publish(source, color) {
 async function run() {
   const ticket = await (await fetch("/ticket")).json();
   await room.connect(ticket.url, ticket.token);
-  const camera = await publish(LivekitClient.Track.Source.Camera, "green");
+  const publishCamera = () => publish(LivekitClient.Track.Source.Camera, "green");
+  const camera = await publishCamera();
   await publish(LivekitClient.Track.Source.ScreenShare, "blue");
   await report({ connected: true });
-  while (!(await (await fetch("/hide-camera")).json())) {
-    await new Promise(resolve => setTimeout(resolve, 200));
+  async function waitForAction(action) {
+    while ((await (await fetch("/camera-action")).text()) !== action) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
   }
+  await waitForAction("replace");
   await room.localParticipant.unpublishTrack(camera);
+  const replacement = await publishCamera();
+  await report({ cameraReplaced: true });
+  await waitForAction("stop");
+  await room.localParticipant.unpublishTrack(replacement);
 }
 
 run().catch(error => report({ error: String(error) }));

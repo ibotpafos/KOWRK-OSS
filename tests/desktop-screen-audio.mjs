@@ -39,7 +39,7 @@ async function buildToneApp(directory) {
   return executable;
 }
 
-export async function verifyScreenMedia({ data, chat, peer, post, press, hasButton, hasElement, enabled, snapshot, waitFor, videoFocusOnly }) {
+export async function verifyScreenMedia({ data, chat, peer, post, press, hasButton, hasElement, enabled, snapshot, waitFor, videoFocusOnly, peerURL, callQuality, windowID }) {
   const liveKitScript = (await readFile("web/mobile.html", "utf8"))
     .match(/<script defer src="([^"]*livekit-client[^"]*)"\s+integrity="sha384-([^"]+)"/);
   assert.ok(liveKitScript, "The browser LiveKit dependency must be pinned with an integrity hash");
@@ -61,10 +61,12 @@ export async function verifyScreenMedia({ data, chat, peer, post, press, hasButt
     if (response.ok) ticket = await response.json();
     return ticket?.token;
   });
+  // Interrupt only the Mac's signaling. The publisher stays in the room.
+  if (videoFocusOnly) ticket.url = peerURL;
 
   const samples = [];
   let browser, player, remoteConnected = false, screenVideo = false;
-  let hideCamera = false;
+  let cameraAction, cameraReplaced = false;
   const probe = createServer(async (req, res) => {
     switch (req.url) {
       case "/": res.setHeader("Content-Type", "text/html");
@@ -72,11 +74,12 @@ export async function verifyScreenMedia({ data, chat, peer, post, press, hasButt
       case "/sdk": res.setHeader("Content-Type", "text/javascript"); return res.end(sdk);
       case "/probe": res.setHeader("Content-Type", "text/javascript"); return res.end(probeScript);
       case "/ticket": res.setHeader("Content-Type", "application/json"); return res.end(JSON.stringify(ticket));
-      case "/hide-camera": res.setHeader("Content-Type", "application/json"); return res.end(JSON.stringify(hideCamera));
+      case "/camera-action": return res.end(cameraAction);
       case "/sample": {
         const event = await new Response(req).json();
         if (typeof event.db === "number") samples.push({ time: Date.now(), db: event.db });
         if (typeof event.connected === "boolean") remoteConnected = event.connected;
+        if (event.cameraReplaced) cameraReplaced = true;
         if (event.screenVideo) {
           screenVideo = true;
           console.log(`Receiver rendered screen video at ${event.screenVideo}`);
@@ -109,11 +112,39 @@ export async function verifyScreenMedia({ data, chat, peer, post, press, hasButt
       const auto = "Автоматический вид";
       const screenIsFeatured = () => hasElement("call-featured-screen");
       const cameraIsFeatured = () => hasElement("call-featured-camera");
+      const capture = join(data, "video-stage.png");
+      async function verifyFill(source, channel) {
+        await waitFor(`${source} did not fill the top and bottom of the stage`, () => {
+          execFileSync("screencapture", ["-x", "-o", "-l", windowID(), capture], { timeout: 5000 });
+          const pixels = execFileSync("ffmpeg", ["-v", "error", "-i", capture,
+            "-vf", "crop=8:ih:iw/2:0,scale=1:100", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { timeout: 5000 });
+          // Sample above and below the letterboxed frame, clear of call controls.
+          return [16, 50, 84].every(row => {
+            const rgb = [...pixels.subarray(row * 3, row * 3 + 3)];
+            return rgb[channel] > 65 && rgb.every((value, index) => index === channel || rgb[channel] > value + 35);
+          });
+        }, 12);
+        console.log(`${source} fills the stage without horizontal black bars`);
+      }
       await waitFor("Automatic view did not put screen sharing in the center", () =>
         screenIsFeatured() && hasButton("workspace", camera), 100);
+      await verifyFill("Screen sharing", 2);
       press(camera);
       await waitFor("Camera did not take the main stage and leave the screen in the previews", () =>
         cameraIsFeatured() && hasButton("workspace", screen));
+      await verifyFill("Camera", 1);
+      press("К чатам");
+      await waitFor("The call did not minimize to chats", () => hasButton("workspace", "Вернуться к звонку"));
+      press("Вернуться к звонку");
+      await waitFor("Returning from chats lost the pinned camera", cameraIsFeatured);
+      await callQuality.checkReconnect(2);
+      await waitFor("Quick reconnect lost the pinned camera", cameraIsFeatured);
+      await callQuality.checkFullReconnect(2, async () => {
+        cameraAction = "replace";
+        await waitFor("The publisher did not replace its camera during the outage", () => cameraReplaced, 20);
+      });
+      await waitFor("Full reconnect lost the pinned camera", cameraIsFeatured);
+      await verifyFill("Restored camera", 1);
       press(screen);
       await waitFor("Screen preview did not restore the presentation to the stage", () => screenIsFeatured());
       press(auto);
@@ -121,7 +152,7 @@ export async function verifyScreenMedia({ data, chat, peer, post, press, hasButt
         screenIsFeatured() && !hasButton("workspace", auto));
       press(camera);
       await waitFor("Camera was not pinned before it stopped", cameraIsFeatured);
-      hideCamera = true;
+      cameraAction = "stop";
       await waitFor("Losing the pinned camera did not restore automatic screen priority", () =>
         screenIsFeatured() && !hasButton("workspace", auto) && !hasButton("workspace", camera));
       console.log("Call video focus passed: camera, screen preview, automatic mode, and camera removal");

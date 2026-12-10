@@ -303,7 +303,7 @@ async function desktopCallQuality() {
         assert.ok(snapshot().includes("В звонке: 1"), "Quality update ended the call");
       }
     },
-    async checkReconnect() {
+    async checkReconnect(participantCount = 1) {
       rejectedAttempts = 4;
       assert.ok(connections.size, "No signaling connection to interrupt");
       for (const socket of connections) socket.destroy();
@@ -314,14 +314,18 @@ async function desktopCallQuality() {
         return label && label !== "Переподключение…";
       }, 60);
       const seconds = (performance.now() - signalingRestoredAt) / 1000;
-      assert.ok(snapshot().includes("В звонке: 1"), "Reconnect failed to keep the active call");
+      assert.ok(snapshot().includes(`В звонке: ${participantCount}`), "Reconnect failed to keep the active call");
       assert.ok(seconds < 4.7, `It took ${seconds.toFixed(2)} s to resume after signaling was available`);
       console.log(`LiveKit resumed after ${seconds.toFixed(2)} s with signaling restored`);
     },
-    async checkFullReconnect() {
+    async checkFullReconnect(participantCount = 1, whileReconnecting) {
       fullReconnect = { quickAttempts: 0 };
       assert.ok(connections.size, "No signaling connection to interrupt");
       for (const socket of connections) socket.destroy();
+      if (whileReconnecting) {
+        await waitFor("Full reconnect fixture did not stall the join", () => fullReconnect.stalledAt);
+        await whileReconnecting();
+      }
       await waitFor("Full reconnect did not start after a stalled join", () =>
         fullReconnect.started || fullReconnect.quickAttempts > 9, 240);
       assert.ok(fullReconnect.waitedForJoin >= 6500, "The fixture must exercise the join-response timeout");
@@ -330,7 +334,7 @@ async function desktopCallQuality() {
         const label = networkLabel();
         return label && label !== "Переподключение…" && label !== "Связь потеряна";
       }, 60);
-      assert.ok(snapshot().includes("В звонке: 1"));
+      await waitFor("Full reconnect did not restore participants", () => snapshot().includes(`В звонке: ${participantCount}`));
       console.log(`LiveKit fully rejoined after ${fullReconnect.quickAttempts} quick attempts, including a stalled join`);
       fullReconnect = undefined;
     },
@@ -561,7 +565,7 @@ async function handoff(chat, peer) {
 
 try {
   execFileSync("swiftc", ["tests/desktop-ui-ax.swift", "-o", ax]);
-  if (callQualityFixture) callQuality = await desktopCallQuality();
+  if (callQualityFixture || videoFocusOnly) callQuality = await desktopCallQuality();
   for (const user of [account, peerAccount]) execFileSync(binary, ["members", "invite", user.email], { env });
   server = spawn(binary, [], { env, stdio: ["ignore", "ignore", "pipe"] });
   server.stderr.on("data", chunk => { logs += chunk; });
@@ -951,6 +955,8 @@ try {
     console.log("Auth UI: restored on relaunch, stayed signed out after explicit exit, and removed a revoked session");
   } else if (screenAudioOnly || videoFocusOnly) {
     await verifyScreenMedia({ data, chat, peer, post, press, hasButton, snapshot, waitFor, videoFocusOnly,
+      peerURL: livekit, callQuality,
+      windowID: () => execFileSync(ax, [String(pid), "workspace", "window-id"], { encoding: "utf8", timeout: 5000 }).trim(),
       hasElement: id => spawnSync(ax, [String(pid), "workspace", id, "title"], { timeout: 5000 }).status === 0,
       enabled: label => spawnSync(ax, [String(pid), "workspace", label, "enabled"], { timeout: 5000 }).status === 0 });
   } else if (offlineHangup) {
