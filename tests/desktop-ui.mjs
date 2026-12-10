@@ -236,6 +236,7 @@ async function desktopCallQuality() {
   const connections = new Set();
   let rejectedAttempts = 0;
   let signalingRestoredAt;
+  let rejoinedDuringResume = false;
   let fullReconnect;
   const unavailable = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
   const proxy = createTCPServer(socket => {
@@ -248,7 +249,8 @@ async function desktopCallQuality() {
       const headers = request.toString();
       const path = headers.match(/^GET (\/rtc(?:\/v1)?\?\S+)/)?.[1];
       if (path) {
-        if (fullReconnect && new URL(path, upstreamURL).searchParams.get("reconnect") === "1") {
+        const isResume = new URL(path, upstreamURL).searchParams.get("reconnect") === "1";
+        if (fullReconnect && isResume) {
           fullReconnect.quickAttempts++;
           if (fullReconnect.quickAttempts === 1) {
             const key = headers.match(/^Sec-WebSocket-Key: ([^\r\n]+)/im)[1];
@@ -268,6 +270,7 @@ async function desktopCallQuality() {
           if (--rejectedAttempts === 0) signalingRestoredAt = performance.now();
           return;
         }
+        if (signalingRestoredAt && !isResume) rejoinedDuringResume = true;
         connections.add(socket);
       }
       upstream.write(request);
@@ -305,16 +308,19 @@ async function desktopCallQuality() {
     },
     async checkReconnect(participantCount = 1) {
       rejectedAttempts = 4;
+      rejoinedDuringResume = false;
       assert.ok(connections.size, "No signaling connection to interrupt");
       for (const socket of connections) socket.destroy();
       await waitFor("LiveKit did not start reconnecting", () => networkLabel() === "Переподключение…");
       await waitFor("The signaling fixture did not reject four retries", () => signalingRestoredAt, 160);
       await waitFor("LiveKit did not reconnect to the active call", () => {
         const label = networkLabel();
-        return label && label !== "Переподключение…";
+        return label && label !== "Переподключение…" && label !== "Связь потеряна";
       }, 60);
       const seconds = (performance.now() - signalingRestoredAt) / 1000;
+      signalingRestoredAt = undefined;
       assert.ok(snapshot().includes(`В звонке: ${participantCount}`), "Reconnect failed to keep the active call");
+      assert.equal(rejoinedDuringResume, false, "Expected the existing session to resume without a full join");
       assert.ok(seconds < 4.7, `It took ${seconds.toFixed(2)} s to resume after signaling was available`);
       console.log(`LiveKit resumed after ${seconds.toFixed(2)} s with signaling restored`);
     },

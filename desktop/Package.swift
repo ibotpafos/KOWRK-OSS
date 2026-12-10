@@ -9,7 +9,8 @@ let package = Package(
         .executable(name: "KOWRKUpdateAgent", targets: ["KOWRKUpdateAgent"])
     ],
     dependencies: [
-        .package(url: "https://github.com/livekit/client-sdk-swift.git", exact: "2.19.0"),
+        // LiveKit 2.19.0 with the pending SDP offer rollback backported from #1265.
+        .package(url: "https://github.com/ibotpafos/client-sdk-swift.git", revision: "1b72d7a7726658c370b09f9e401f726ecd16faa5"),
         .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
     ],
     targets: [
