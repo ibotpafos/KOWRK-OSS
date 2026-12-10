@@ -6,6 +6,12 @@ import OSLog
 @MainActor
 @Observable
 final class WorkspaceCall: NSObject {
+    struct VideoPin {
+        let participant: Participant.Identity
+        let source: Track.Source
+        let track: Track.Sid
+    }
+
     private static let logger = Logger(subsystem: "ru.generaldigits.kowrk", category: "Call")
     let sounds: WorkspaceCallSounds
     let audioDevices: CallAudioDevices
@@ -20,6 +26,7 @@ final class WorkspaceCall: NSObject {
 
     private let denoise = MicDenoise()
     var showsStage = false
+    var pinnedVideo: VideoPin?
     private(set) var conversationID: String?
     private(set) var room: Room?
     private(set) var connectedAt: Date?
@@ -373,6 +380,7 @@ final class WorkspaceCall: NSObject {
         attempt = nil
         conversationID = nil
         showsStage = false
+        pinnedVideo = nil
         peerReturn.cancel()
         connection = nil
         operation = nil
@@ -656,8 +664,15 @@ extension WorkspaceCall: RoomDelegate {
         Task { @MainActor [weak self] in self?.syncRecording(in: room) }
     }
 
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnpublishTrack publication: RemoteTrackPublication) {
+        Task { @MainActor [weak self] in self?.refreshVideoPin(in: room) }
+    }
+
     nonisolated func room(_ room: Room, participant: Participant, trackPublication: TrackPublication, didUpdateIsMuted isMuted: Bool) {
-        Task { @MainActor [weak self] in self?.syncRecording(in: room) }
+        Task { @MainActor [weak self] in
+            self?.refreshVideoPin(in: room)
+            self?.syncRecording(in: room)
+        }
     }
 
     nonisolated func room(_ room: Room, participantDidConnect participant: RemoteParticipant) {
@@ -673,6 +688,7 @@ extension WorkspaceCall: RoomDelegate {
         playParticipantCue(.participantLeft, in: room)
         Task { @MainActor [weak self] in
             guard let self, self.room === room else { return }
+            refreshVideoPin(in: room)
             // Safari only leaves automatically after decrypting this Mac's microphone.
             if let transfer = phoneReturn, participant.identity?.stringValue == transfer.identity {
                 phoneReturn = nil
@@ -718,6 +734,7 @@ extension WorkspaceCall: RoomDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.room === room else { return }
             reconnecting = false
+            refreshVideoPin(in: room, afterReconnect: true)
             if !sharing, screenCapture == nil, room.localParticipant.videoTracks.contains(where: { $0.source == .screenShareVideo }) {
                 stopSharing()
             }
@@ -725,6 +742,20 @@ extension WorkspaceCall: RoomDelegate {
             DiagnosticLog.shared.record(.callReconnected)
             syncRecording(in: room)
             waitForPeer(in: room)
+        }
+    }
+
+    private func refreshVideoPin(in room: Room, afterReconnect: Bool = false) {
+        guard self.room === room, room.connectionState == .connected, !reconnecting, let pin = pinnedVideo else { return }
+        let publications = room.remoteParticipants[pin.participant]?.videoTracks.filter {
+            $0.source == pin.source && !$0.isMuted
+        } ?? []
+        if publications.contains(where: { $0.sid == pin.track }) { return }
+        // A rejoin may replace the track SID before video subscription resumes.
+        if afterReconnect, publications.count == 1, let publication = publications.first {
+            pinnedVideo = VideoPin(participant: pin.participant, source: pin.source, track: publication.sid)
+        } else {
+            pinnedVideo = nil
         }
     }
 

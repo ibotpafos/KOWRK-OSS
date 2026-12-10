@@ -87,35 +87,44 @@ private struct ConnectedCallPanel: View {
     private var call: WorkspaceCall { store.call }
     private var title: String { chat?.title ?? "Звонок" }
 
-    private var remoteVideo: [TrackPublication] {
-        room.remoteParticipants.values.flatMap(\.videoTracks)
-            .filter { !$0.isMuted && $0.track is VideoTrack }
-            .sorted { $0.sid.stringValue < $1.sid.stringValue }
+    private struct RemoteVideo: Identifiable {
+        let publication: TrackPublication
+        let identity: Participant.Identity?
+        let participant: String
+        var id: String { publication.sid.stringValue }
+        var isScreen: Bool { publication.source == .screenShareVideo }
+        var label: String {
+            isScreen ? "Экран участника \(participant)" : "Камера участника \(participant)"
+        }
     }
 
-    private var screen: TrackPublication? {
-        remoteVideo.first { $0.source == .screenShareVideo }
+    private var remoteVideo: [RemoteVideo] {
+        room.remoteParticipants.values.flatMap { participant in
+            let name = participant.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Собеседник"
+            return participant.videoTracks
+                .filter { !$0.isMuted && $0.track is VideoTrack && ($0.source == .camera || $0.source == .screenShareVideo) }
+                .map { RemoteVideo(publication: $0, identity: participant.identity, participant: name) }
+        }
+        .sorted { $0.id < $1.id }
     }
 
     var body: some View {
+        let videos = remoteVideo
+        let cameras = videos.filter { !$0.isScreen }
+        let layout = CallVideoLayout(
+            cameras: cameras.map(\.id), screens: videos.filter(\.isScreen).map(\.id), pin: call.pinnedVideo?.track.stringValue
+        )
+        let featured = videos.first { $0.id == layout.featured }
+        let videosByID = Dictionary(uniqueKeysWithValues: videos.map { ($0.id, $0) })
+        let previews = layout.previews.compactMap { videosByID[$0] }
         ZStack {
-            videoStage
+            videoStage(featured: featured, cameras: cameras)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .top)
 
             VStack(spacing: 8) {
                 callHeader
-                let previews = screen == nil ? localCameras : remoteCameras + localCameras
-                if !previews.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(previews, id: \.sid) { camera in
-                            cameraTile(camera)
-                                .frame(maxWidth: 120)
-                        }
-                    }
-                    .frame(height: 68)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                }
+                videoPreviews(previews, pinned: call.pinnedVideo != nil)
                 Spacer(minLength: 0)
                 callControls
             }
@@ -334,33 +343,63 @@ private struct ConnectedCallPanel: View {
         .frame(width: 300)
     }
 
-    private var remoteCameras: [TrackPublication] {
-        remoteVideo.filter { $0.source == .camera }
-    }
-
     private var localCameras: [TrackPublication] {
         room.localParticipant.videoTracks.filter { $0.source == .camera && !$0.isMuted && $0.track is VideoTrack }
     }
 
-    @ViewBuilder private var videoStage: some View {
-        let cameras = remoteCameras
-        if let screen, let track = screen.track as? VideoTrack {
-            SwiftUIVideoView(track, layoutMode: .fit, mirrorMode: .off, isRendering: $renderingScreen)
-                .id(screen.sid)
+    @ViewBuilder private func videoPreviews(_ previews: [RemoteVideo], pinned: Bool) -> some View {
+        let local = localCameras
+        if pinned || !previews.isEmpty || !local.isEmpty {
+            HStack(spacing: 8) {
+                if pinned {
+                    Button("Авто", systemImage: "rectangle.on.rectangle") { call.pinnedVideo = nil }
+                        .buttonStyle(WorkspaceActionButtonStyle())
+                        .background(.black.opacity(0.65), in: .rect(cornerRadius: 10))
+                        .accessibilityLabel("Автоматический вид")
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(previews) { video in
+                            videoButton(video).frame(width: 120)
+                        }
+                        ForEach(local, id: \.sid) { camera in
+                            cameraTile(camera).frame(width: 120)
+                                .accessibilityLabel("Ваша камера")
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .defaultScrollAnchor(.trailing, for: .alignment)
+            }
+            .frame(height: 68)
+        }
+    }
+
+    @ViewBuilder private func videoStage(featured: RemoteVideo?, cameras: [RemoteVideo]) -> some View {
+        if let featured, featured.isScreen, let track = featured.publication.track as? VideoTrack {
+            SwiftUIVideoView(track, layoutMode: .fill, mirrorMode: .off, isRendering: $renderingScreen)
+                .id(featured.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .clipped()
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Демонстрация экрана")
                 .accessibilityValue(renderingScreen ? "Видео отображается" : "Ожидание видео")
+                .accessibilityIdentifier("call-featured-screen")
+        } else if let featured {
+            cameraTile(featured.publication, layoutMode: .fill)
+                .id(featured.id)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(featured.label) в центре")
+                .accessibilityIdentifier("call-featured-camera")
         } else if !cameras.isEmpty {
             GeometryReader { proxy in
                 let columns = cameras.count <= 1 ? 1 : (cameras.count <= 4 ? 2 : 3)
                 let rows = (cameras.count + columns - 1) / columns
                 let rowHeight = max(1, (proxy.size.height - CGFloat(rows - 1) * 8) / CGFloat(rows))
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-                    ForEach(cameras, id: \.sid) { camera in
-                        cameraTile(camera).frame(height: rowHeight)
+                    ForEach(cameras) { camera in
+                        videoButton(camera, layoutMode: .fill).frame(height: rowHeight)
                     }
                 }
             }
@@ -374,9 +413,32 @@ private struct ConnectedCallPanel: View {
         }
     }
 
-    @ViewBuilder private func cameraTile(_ camera: TrackPublication) -> some View {
+    private func videoButton(_ video: RemoteVideo, layoutMode: VideoView.LayoutMode = .fit) -> some View {
+        Button {
+            guard let identity = video.identity else { return }
+            call.pinnedVideo = WorkspaceCall.VideoPin(participant: identity, source: video.publication.source, track: video.publication.sid)
+        } label: {
+            cameraTile(video.publication, layoutMode: layoutMode)
+                .overlay(alignment: .bottomLeading) {
+                    Label(video.participant, systemImage: video.isScreen ? "rectangle.on.rectangle" : "video")
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.7), in: .rect(cornerRadius: 5))
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Закрепить: \(video.label)")
+        .help(video.label)
+    }
+
+    @ViewBuilder private func cameraTile(_ camera: TrackPublication, layoutMode: VideoView.LayoutMode = .fit) -> some View {
         if let track = camera.track as? VideoTrack {
-            SwiftUIVideoView(track, layoutMode: .fit)
+            SwiftUIVideoView(track, layoutMode: layoutMode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .clipShape(.rect(cornerRadius: WorkspaceTheme.radius))

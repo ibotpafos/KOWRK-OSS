@@ -80,6 +80,19 @@ let window = windows.first {
 if args[3] == "scroll-top" {
     exit(window.map(scrollToTop) == true ? 0 : 1)
 }
+if args[3] == "window-id" {
+    guard let window, let origin = position(window),
+          let entries = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+          let id = entries.first(where: { entry in
+              guard entry[kCGWindowOwnerPID as String] as? Int == Int(args[1]),
+                    entry[kCGWindowLayer as String] as? Int == 0,
+                    let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+                    let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+              return rect.origin == origin
+          })?[kCGWindowNumber as String] as? Int else { exit(2) }
+    print(id)
+    exit(0)
+}
 if args.count > 4, args[4] == "scroll-value" {
     guard let window, let scroll = field(in: window, identifiedBy: args[3]),
           let bar = attribute(scroll, "AXVerticalScrollBar"), CFGetTypeID(bar) == AXUIElementGetTypeID()

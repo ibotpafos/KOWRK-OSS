@@ -9,13 +9,14 @@ import { createConnection, createServer as createTCPServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { verifyScreenAudio } from "./desktop-screen-audio.mjs";
+import { verifyScreenMedia } from "./desktop-screen-audio.mjs";
 
 const bundle = realpathSync(process.argv[2] ?? "dist/KOWRK Swift.app");
 const peerBundle = process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE
   ? realpathSync(process.env.KOWRK_UI_HANDOFF_PEER_BUNDLE) : undefined;
 const screenShareOnly = process.env.KOWRK_UI_SCREEN_SHARE_ONLY === "1";
 const screenAudioOnly = process.env.KOWRK_UI_SCREEN_AUDIO_ONLY === "1";
+const videoFocusOnly = process.env.KOWRK_UI_VIDEO_FOCUS_ONLY === "1";
 if (screenShareOnly) assert.ok(peerBundle, "Screen sharing needs a second local client");
 function pids(app = bundle) {
   const executable = join(app, "Contents/MacOS/KOWRKDesktop");
@@ -83,7 +84,7 @@ const callQualityFixture = process.env.KOWRK_UI_CALL_QUALITY === "1";
 const offlineHangup = process.env.KOWRK_UI_OFFLINE_HANGUP === "1";
 if (callQualityFixture) assert.ok(callsOnly && livekit, "Call quality requires the local LiveKit call test");
 if (offlineHangup) assert.ok(callsOnly && livekit, "Offline hangup requires the local LiveKit call test");
-if (screenAudioOnly) assert.ok(livekit, "A local LiveKit instance is required for the screen audio test");
+if (screenAudioOnly || videoFocusOnly) assert.ok(livekit, "A local LiveKit instance is required for the screen media test");
 const peerGD = peerBundle ? createServer(identityHandler(peerAccount)) : null;
 if (peerGD) {
   assert.ok(livekit, "Two-client handoff requires a local LiveKit");
@@ -302,7 +303,7 @@ async function desktopCallQuality() {
         assert.ok(snapshot().includes("В звонке: 1"), "Quality update ended the call");
       }
     },
-    async checkReconnect() {
+    async checkReconnect(participantCount = 1) {
       rejectedAttempts = 4;
       assert.ok(connections.size, "No signaling connection to interrupt");
       for (const socket of connections) socket.destroy();
@@ -313,14 +314,18 @@ async function desktopCallQuality() {
         return label && label !== "Переподключение…";
       }, 60);
       const seconds = (performance.now() - signalingRestoredAt) / 1000;
-      assert.ok(snapshot().includes("В звонке: 1"), "Reconnect failed to keep the active call");
+      assert.ok(snapshot().includes(`В звонке: ${participantCount}`), "Reconnect failed to keep the active call");
       assert.ok(seconds < 4.7, `It took ${seconds.toFixed(2)} s to resume after signaling was available`);
       console.log(`LiveKit resumed after ${seconds.toFixed(2)} s with signaling restored`);
     },
-    async checkFullReconnect() {
+    async checkFullReconnect(participantCount = 1, whileReconnecting) {
       fullReconnect = { quickAttempts: 0 };
       assert.ok(connections.size, "No signaling connection to interrupt");
       for (const socket of connections) socket.destroy();
+      if (whileReconnecting) {
+        await waitFor("Full reconnect fixture did not stall the join", () => fullReconnect.stalledAt);
+        await whileReconnecting();
+      }
       await waitFor("Full reconnect did not start after a stalled join", () =>
         fullReconnect.started || fullReconnect.quickAttempts > 9, 240);
       assert.ok(fullReconnect.waitedForJoin >= 6500, "The fixture must exercise the join-response timeout");
@@ -329,7 +334,7 @@ async function desktopCallQuality() {
         const label = networkLabel();
         return label && label !== "Переподключение…" && label !== "Связь потеряна";
       }, 60);
-      assert.ok(snapshot().includes("В звонке: 1"));
+      await waitFor("Full reconnect did not restore participants", () => snapshot().includes(`В звонке: ${participantCount}`));
       console.log(`LiveKit fully rejoined after ${fullReconnect.quickAttempts} quick attempts, including a stalled join`);
       fullReconnect = undefined;
     },
@@ -560,7 +565,7 @@ async function handoff(chat, peer) {
 
 try {
   execFileSync("swiftc", ["tests/desktop-ui-ax.swift", "-o", ax]);
-  if (callQualityFixture) callQuality = await desktopCallQuality();
+  if (callQualityFixture || videoFocusOnly) callQuality = await desktopCallQuality();
   for (const user of [account, peerAccount]) execFileSync(binary, ["members", "invite", user.email], { env });
   server = spawn(binary, [], { env, stdio: ["ignore", "ignore", "pipe"] });
   server.stderr.on("data", chunk => { logs += chunk; });
@@ -599,7 +604,7 @@ try {
   const scope = `${origin}#${owner.user.id}`;
   outboxPath = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Outbox",
     createHash("sha256").update(scope).digest("hex"));
-  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || screenAudioOnly || offlineHangup || callQualityFixture;
+  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || screenAudioOnly || videoFocusOnly || offlineHangup || callQualityFixture;
   if (seededSession) {
     // Keep chat tests independent of the system-wide custom-scheme sign-in callback.
     await saveFixtureSession(origin, owner.token);
@@ -948,8 +953,11 @@ try {
     await assert.rejects(readFile(storedSession), { code: "ENOENT" });
     assert.equal(browserStarts, 2);
     console.log("Auth UI: restored on relaunch, stayed signed out after explicit exit, and removed a revoked session");
-  } else if (screenAudioOnly) {
-    await verifyScreenAudio({ data, chat, peer, post, press, hasButton, snapshot, waitFor,
+  } else if (screenAudioOnly || videoFocusOnly) {
+    await verifyScreenMedia({ data, chat, peer, post, press, hasButton, snapshot, waitFor, videoFocusOnly,
+      peerURL: livekit, callQuality,
+      windowID: () => execFileSync(ax, [String(pid), "workspace", "window-id"], { encoding: "utf8", timeout: 5000 }).trim(),
+      hasElement: id => spawnSync(ax, [String(pid), "workspace", id, "title"], { timeout: 5000 }).status === 0,
       enabled: label => spawnSync(ax, [String(pid), "workspace", label, "enabled"], { timeout: 5000 }).status === 0 });
   } else if (offlineHangup) {
     const ringPath = `/v1/conversations/${chat.id}/ring`;
