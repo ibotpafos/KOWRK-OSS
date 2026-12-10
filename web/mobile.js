@@ -6,9 +6,10 @@ const ui = Object.fromEntries(
 );
 const sdk = window.LivekitClient;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-let user, socket, active, reconnect;
+let user, socket, active, reconnect, signalRetry;
 let retryDelay = 500;
 const buttons = [];
+const pendingEnds = new Set();
 
 async function api(path, method = "GET", body) {
   const response = await fetch(path, {
@@ -25,6 +26,23 @@ async function api(path, method = "GET", body) {
 function signal(call, action) {
   const id = encodeURIComponent(call.conversation);
   return api(`/v1/conversations/${id}/ring`, "POST", { action, call_id: call.id });
+}
+
+function temporarySignalFailure(error) {
+  return error.name === "TypeError" || error.status === 408 || error.status >= 500;
+}
+
+function retryCallSignals() {
+  clearTimeout(signalRetry);
+  signalRetry = undefined;
+  for (const call of pendingEnds) void sendEnd(call);
+  if (active?.stage === "outgoing" && !active.placing) void checkAccepted(active);
+}
+
+function scheduleSignalRetry() {
+  if (signalRetry === undefined && socket?.readyState === WebSocket.OPEN) {
+    signalRetry = setTimeout(retryCallSignals, 2000);
+  }
 }
 
 function drawCall() {
@@ -57,10 +75,29 @@ async function end(call, action = "end") {
   if (!call.conversation) return;
   // An outgoing call canceled while Ring is in flight is ended when Ring replies.
   if (call.placing) return;
+  if (action === "end") { await sendEnd(call); return; }
   try { await signal(call, action); }
   catch (error) {
     if (!active && error.status !== 404) ui.status.textContent = error.message;
   }
+}
+
+async function sendEnd(call) {
+  if (call.ending) return;
+  pendingEnds.add(call);
+  call.ending = true;
+  let message = "Звонок завершён.";
+  try { await signal(call, "end"); }
+  catch (error) {
+    if (temporarySignalFailure(error)) {
+      if (!active) ui.status.textContent = "Подтвердим завершение звонка после восстановления связи.";
+      scheduleSignalRetry();
+      return;
+    }
+    if (error.status !== 404) message = error.message;
+  } finally { call.ending = false; }
+  pendingEnds.delete(call);
+  if (!active && pendingEnds.size === 0) ui.status.textContent = message;
 }
 
 function prepareMedia(call) {
@@ -177,7 +214,7 @@ async function place(person) {
     drawCall();
     await signal(call, "ring");
     call.placing = false;
-    if (active !== call) await signal(call, "end");
+    if (active !== call) await sendEnd(call);
   } catch (error) { failed(call, error); }
 }
 
@@ -203,13 +240,20 @@ async function answer(call) {
 }
 
 async function checkAccepted(call) {
-  if (call.checking) return;
+  if (active !== call || call.stage !== "outgoing" || call.checking) return;
   call.checking = true;
   let ticket;
   try {
     ticket = await signal(call, "ticket");
     if (ticket) await join(call, ticket);
-  } catch (error) { failed(call, error, !!ticket); }
+    else if (active === call) ui["call-status"].textContent = `Вызываем: ${call.name}…`;
+  } catch (error) {
+    if (active !== call) return;
+    if (!ticket && temporarySignalFailure(error)) {
+      ui["call-status"].textContent = "Восстанавливаем соединение…";
+      scheduleSignalRetry();
+    } else failed(call, error, !!ticket);
+  }
   finally { call.checking = false; }
 }
 
@@ -244,13 +288,16 @@ function connectEvents() {
   const connection = socket = new WebSocket(url);
   connection.onmessage = event;
   connection.onopen = () => {
+    if (socket !== connection) return;
     retryDelay = 500;
     ui.status.textContent = `Вы вошли как ${user.name}`;
     drawCall();
-    if (active?.stage === "outgoing" && !active.placing) void checkAccepted(active);
+    retryCallSignals();
   };
   connection.onclose = () => {
     if (socket !== connection) return;
+    clearTimeout(signalRetry);
+    signalRetry = undefined;
     ui.status.textContent = "Восстанавливаем связь с KOWRK…";
     drawCall();
     reconnect = setTimeout(async () => {
@@ -288,6 +335,7 @@ ui.logout.onclick = async () => {
   try {
     await api("/v1/session", "DELETE");
     clearTimeout(reconnect);
+    clearTimeout(signalRetry);
     const old = socket;
     socket = null;
     old?.close();

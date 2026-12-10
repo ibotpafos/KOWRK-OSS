@@ -37,7 +37,7 @@ final class WorkspaceStore {
         UserDefaults.standard.object(forKey: ChatNotification.soundsKey) as? Bool ?? true
     }
     private(set) var pending: [PendingMessage] = []
-    private(set) var attachments: [String: AttachmentDraft] = [:]
+    private(set) var attachments: [String: [AttachmentDraft]] = [:]
     let playback = VoicePlayback()
     let call = WorkspaceCall()
     var incomingCall: String? { incomingAlert.conversationID }
@@ -669,21 +669,23 @@ final class WorkspaceStore {
         merge([message], into: id)
     }
 
-    func attach(_ file: ComposerAttachment, to id: String) {
-        guard selected == id, user != nil, attachments[id]?.bytes == nil else { return }
-        attachments[id] = AttachmentDraft(file: file)
+    func attach(_ files: [ComposerAttachment], to id: String) {
+        guard selected == id, user != nil, attachments[id]?.first?.bytes == nil else { return }
+        attachments[id, default: []].append(contentsOf: files.map { AttachmentDraft(file: $0) })
     }
 
-    func removeAttachment(in id: String) {
-        if attachments[id]?.bytes == nil { attachments[id] = nil }
+    func removeAttachment(_ attachment: AttachmentDraft.ID, in id: String) {
+        guard attachments[id]?.first?.bytes == nil else { return }
+        attachments[id]?.removeAll { $0.id == attachment }
+        if attachments[id]?.isEmpty == true { attachments[id] = nil }
     }
 
-    func sendAttachment(in id: String) {
-        guard let draft = attachments[id], draft.bytes == nil else { return }
+    func sendAttachments(in id: String) {
+        guard let draft = attachments[id]?.first, draft.bytes == nil else { return }
         if request(Command(type: "upload", conversation_id: id, path: draft.file.url.path,
                            kind: draft.file.kind, waveform: draft.file.waveform)) {
-            attachments[id]?.error = nil
-            attachments[id]?.bytes = 0
+            attachments[id]?[0].error = nil
+            attachments[id]?[0].bytes = 0
         }
     }
 
@@ -1092,19 +1094,22 @@ final class WorkspaceStore {
                     if notice == failure.message { notice = nil }
                     sendFailure = nil
                 }
-            } else {
-                attachments[id] = nil
+            } else if attachments[id]?.first?.bytes != nil {
+                // The core accepts one upload per chat and acknowledges it after saving the outbox entry.
+                attachments[id]?.removeFirst()
+                if attachments[id]?.isEmpty == true { attachments[id] = nil }
+                else { sendAttachments(in: id) }
             }
             histories[id, default: History()].latestArrival = client
             if chatSoundsEnabled { playMessageSound(sentSound) }
         case "upload_progress":
-            if let id = event.conversation_id, attachments[id]?.bytes != nil {
-                attachments[id]?.bytes = event.bytes
+            if let id = event.conversation_id, let bytes = event.bytes, attachments[id]?.first?.bytes != nil {
+                attachments[id]?[0].bytes = bytes
             }
         case "upload_error":
-            if let id = event.conversation_id {
-                attachments[id]?.bytes = nil
-                attachments[id]?.error = event.message
+            if let id = event.conversation_id, attachments[id]?.first?.bytes != nil {
+                attachments[id]?[0].bytes = nil
+                attachments[id]?[0].error = event.message
             }
         case "downloaded":
             finishDownload(event)

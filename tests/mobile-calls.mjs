@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 const source = await readFile(new URL("../web/mobile.js", import.meta.url), "utf8");
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mic is subscribed", async () => {
+async function setup({ signalFailure = () => {} } = {}) {
   const ui = new Map();
   const node = () => ({
     hidden: true, children: [], append(...children) { this.children.push(...children); }, setAttribute() {},
@@ -44,6 +44,19 @@ test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mi
     static OPEN = 1;
     constructor() { socket = this; this.readyState = FakeSocket.OPEN; }
   }
+  async function runTimer(delay) {
+    const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
+    timers.delete(id);
+    await timer.callback();
+    await tick();
+  }
+  async function reconnect() {
+    socket.readyState = 3;
+    socket.onclose();
+    await runTimer(500);
+    socket.onopen();
+    await tick();
+  }
   const response = data => ({ ok: true, status: 200, json: async () => data });
   const send = (status, id = "outgoing", caller = "alice", encrypted = false) => socket.onmessage({ data: JSON.stringify({
     type: "direct_call", call_id: id, conversation_id: "direct", caller_id: caller, caller_name: "Bob", status, encrypted,
@@ -76,6 +89,9 @@ test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mi
         case "/v1/conversations/direct/ring": {
           const { action } = JSON.parse(body);
           commands.push(action);
+          const failure = signalFailure(action);
+          if (failure === "offline") throw new TypeError("Network unavailable");
+          if (failure) return { ok: false, status: failure, json: async () => ({}) };
           return response(["accept", "ticket"].includes(action) ? ticket : null);
         }
         default: throw new Error(path);
@@ -84,6 +100,12 @@ test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mi
   });
   await tick();
   socket.onopen();
+  return { ui, commands, send, reconnect, runPeerDeadline, runTimer, returnCode, audio, get room() { return room; } };
+}
+
+test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mic is subscribed", async () => {
+  const fixture = await setup();
+  const { ui, commands, send, runPeerDeadline, returnCode, audio } = fixture;
   ui.get("people").children[0].children[1].onclick();
   await tick();
   assert.deepEqual(commands, ["ring"], "no track published while the other device is ringing");
@@ -91,6 +113,7 @@ test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mi
   await tick();
   assert.deepEqual(commands, ["ring", "ticket", "connected", "mic published", `/call-handoff/return/${returnCode}`]);
   assert.equal(ui.get("share").hidden, false);
+  let room = fixture.room;
   let subscriptions = 0;
   const publication = kind => ({ kind, setSubscribed: () => subscriptions++ });
   room.emit("TrackPublished", publication("video"));
@@ -125,6 +148,7 @@ test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mi
   send("ringing", "lone-incoming", "bob");
   ui.get("accept").onclick();
   await tick();
+  room = fixture.room;
   assert.equal(ui.get("call").hidden, false);
   room.emit("Reconnecting");
   runPeerDeadline();
@@ -140,4 +164,60 @@ test("Safari calls Mac, waits for answer, and leaves only when the marked Mac mi
   runPeerDeadline();
   assert.equal(ui.get("call").hidden, true);
   assert.match(ui.get("status").textContent, /Собеседник отключился/);
+});
+
+test("Safari retries a lost hangup after reconnect and clears it after a server 404", async () => {
+  const failures = ["offline", 404];
+  const { ui, commands, send, reconnect } = await setup({
+    signalFailure: action => action === "end" ? failures.shift() : undefined,
+  });
+  send("ringing", "incoming", "bob");
+  ui.get("accept").onclick();
+  await tick();
+  ui.get("end").onclick();
+  await tick();
+  assert.equal(ui.get("call").hidden, true, "local hangup is immediate");
+  assert.ok(commands.includes("mic stopped"));
+  await reconnect();
+  assert.equal(commands.filter(action => action === "end").length, 2);
+  assert.equal(ui.get("status").textContent, "Звонок завершён.");
+  await reconnect();
+  assert.equal(commands.filter(action => action === "end").length, 2);
+});
+
+test("Safari keeps an accepted outgoing call while its ticket request fails and retries on reconnect", async () => {
+  const failures = ["offline"];
+  const { ui, commands, send, reconnect } = await setup({
+    signalFailure: action => action === "ticket" ? failures.shift() : undefined,
+  });
+  ui.get("people").children[0].children[1].onclick();
+  await tick();
+  send("accepted");
+  await tick();
+  assert.equal(ui.get("call").hidden, false);
+  assert.ok(!commands.includes("mic stopped"));
+  assert.ok(!commands.includes("mic published"));
+  await reconnect();
+  assert.equal(commands.filter(action => action === "ticket").length, 2);
+  assert.equal(commands.filter(action => action === "mic published").length, 1);
+  assert.equal(ui.get("end").textContent, "Завершить");
+  await reconnect();
+  assert.equal(commands.filter(action => action === "ticket").length, 2);
+});
+
+test("Safari retries a temporary ticket error even when the event socket stays connected", async () => {
+  const failures = [503, 404];
+  const { ui, commands, send, runTimer, reconnect } = await setup({
+    signalFailure: action => action === "ticket" ? failures.shift() : undefined,
+  });
+  ui.get("people").children[0].children[1].onclick();
+  await tick();
+  send("accepted");
+  await tick();
+  assert.equal(ui.get("call").hidden, false, "HTTP 503 keeps the accepted call available for retry");
+  await runTimer(2000);
+  assert.equal(commands.filter(action => action === "ticket").length, 2);
+  assert.equal(ui.get("call").hidden, true, "HTTP 404 means the call has ended");
+  await reconnect();
+  assert.equal(commands.filter(action => action === "ticket").length, 2);
 });

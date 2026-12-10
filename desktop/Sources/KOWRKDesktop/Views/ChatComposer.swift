@@ -17,10 +17,11 @@ struct ChatComposer: View {
     @State private var recordingRequest: Task<Void, Never>?
     @State private var selection: TextSelection?
 
-    private var attachment: AttachmentDraft? { store.attachments[chatID] }
+    private var attachments: [AttachmentDraft] { store.attachments[chatID] ?? [] }
     private var draft: String { store.draft(in: chatID) }
     private var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var canSendAttachment: Bool { attachment != nil && attachment?.bytes == nil }
+    private var uploading: Bool { attachments.first?.bytes != nil }
+    private var canSendAttachment: Bool { !attachments.isEmpty && !uploading }
     private var outline: RoundedRectangle { RoundedRectangle(cornerRadius: WorkspaceTheme.chatPanelRadius) }
     private static let emoji = ["😀", "😂", "😊", "😍", "🤔", "😎", "🥳", "😅",
                                 "🙃", "😢", "😭", "😮", "😴", "😬", "🤯", "🙈",
@@ -29,8 +30,8 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let attachment {
-                attachmentRow(attachment)
+            if !attachments.isEmpty {
+                attachmentList
                     .padding(5)
                     .workspaceGlass(in: outline)
                     .transition(.opacity.combined(with: .offset(y: 4)))
@@ -56,7 +57,7 @@ struct ChatComposer: View {
                     icon("Завершить запись", symbol: "stop.fill", emphasized: true, action: finishRecording)
                 } else {
                     icon("Прикрепить файл", symbol: "paperclip") { choosingFile = true }
-                        .disabled(attachment?.bytes != nil || voice.requesting)
+                        .disabled(uploading || voice.requesting)
                         .padding(4)
                         .workspaceGlass(in: Circle(), interactive: true)
                     entry
@@ -65,7 +66,7 @@ struct ChatComposer: View {
                          symbol: sending ? "arrow.up" : "mic", emphasized: sending,
                          action: sending ? send : startRecording)
                         .disabled(sending ? (!canSendAttachment && !store.canSend(in: chatID)) :
-                            (recordingRequest != nil || attachment != nil))
+                            (recordingRequest != nil || !attachments.isEmpty))
                         .keyboardShortcut(sending ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .help(sending ? (sendWithEnter ? "Отправить · ↩. Новая строка · ⇧↩" : "Отправить · ⌘↩") :
                             "Записать голосовое сообщение")
@@ -88,7 +89,7 @@ struct ChatComposer: View {
         .dropDestination(for: URL.self) { urls, _ in
             attachFiles(urls)
         } isTargeted: { dropTargeted = $0 }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: attachment != nil)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: attachments.isEmpty)
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.reply[chatID]?.id)
         .padding(.horizontal, WorkspaceTheme.chatInset)
         .padding(.vertical, WorkspaceTheme.chatInset)
@@ -96,10 +97,10 @@ struct ChatComposer: View {
         .sheet(isPresented: $creatingChecklist) {
             ChecklistComposer(chatID: chatID, store: store)
         }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let url):
-                attachFiles([url], replacing: true)
+            case .success(let urls):
+                attachFiles(urls)
             case .failure(let error):
                 store.notice = error.localizedDescription
             }
@@ -163,19 +164,15 @@ struct ChatComposer: View {
     }
 
     @discardableResult
-    private func attachFiles(_ urls: [URL], replacing: Bool = false) -> Bool {
-        guard urls.count == 1, let url = urls.first, url.isFileURL, !url.hasDirectoryPath else {
-            store.notice = "Прикрепите один файл"
+    private func attachFiles(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty, urls.allSatisfy({ $0.isFileURL && !$0.hasDirectoryPath }) else {
+            store.notice = "Прикрепите файлы: папки не поддерживаются"
             return false
         }
         guard store.selected == chatID, voice.startedAt == nil, !voice.requesting,
-              attachment?.bytes == nil else { return false }
-        guard replacing || attachment == nil else {
-            store.notice = "Сначала отправьте или уберите текущее вложение"
-            return false
-        }
+              !uploading else { return false }
         preview.stop()
-        store.attach(ComposerAttachment(url: url, voice: false), to: chatID)
+        store.attach(urls.map { ComposerAttachment(url: $0, voice: false) }, to: chatID)
         composing = true
         return true
     }
@@ -195,6 +192,20 @@ struct ChatComposer: View {
         .padding(.vertical, 5)
         .workspaceGlass(in: outline)
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var attachmentList: some View {
+        if attachments.count > 1 {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(attachments) { draft in
+                        attachmentRow(draft).frame(width: 230)
+                    }
+                }
+            }
+        } else if let draft = attachments.first {
+            attachmentRow(draft)
+        }
     }
 
     private func attachmentRow(_ draft: AttachmentDraft) -> some View {
@@ -232,10 +243,11 @@ struct ChatComposer: View {
             Spacer(minLength: 0)
             if draft.bytes != nil { ProgressView().controlSize(.small).padding(.trailing, 10) }
             else {
-                icon("Убрать вложение", symbol: "xmark") {
+                icon("Убрать вложение: \(draft.file.label)", symbol: "xmark") {
                     preview.stop()
-                    store.removeAttachment(in: chatID)
+                    store.removeAttachment(draft.id, in: chatID)
                 }
+                .disabled(uploading)
             }
         }
     }
@@ -260,7 +272,7 @@ struct ChatComposer: View {
 
     private func send() {
         preview.stop()
-        if canSendAttachment { store.sendAttachment(in: chatID) }
+        if canSendAttachment { store.sendAttachments(in: chatID) }
         else {
             if let reply = store.reply[chatID] {
                 store.setDraft("\u{21AA} \(reply.sender.name): \(reply.preview)\n\(draft)", in: chatID)
@@ -291,7 +303,7 @@ struct ChatComposer: View {
             defer { recordingRequest = nil }
             do {
                 try await voice.start { [store, chatID] recording in
-                    store.attach(recording, to: chatID)
+                    store.attach([recording], to: chatID)
                 }
             } catch is CancellationError {
                 return
@@ -303,7 +315,7 @@ struct ChatComposer: View {
 
     private func finishRecording() {
         if let recording = voice.finish() {
-            store.attach(recording, to: chatID)
+            store.attach([recording], to: chatID)
         }
         composing = true
     }

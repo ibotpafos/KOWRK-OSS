@@ -3,8 +3,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createConnection, createServer as createTCPServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,6 +37,7 @@ const sessionFiles = new Set();
 const codes = new Map();
 const authOnly = process.env.KOWRK_UI_AUTH_ONLY === "1";
 const outboxOnly = process.env.KOWRK_UI_OUTBOX_ONLY === "1";
+const attachmentsOnly = process.env.KOWRK_UI_ATTACHMENTS_ONLY === "1";
 let browserStarts = 0;
 const account = { sub: "ui-qa", name: "KOWRK UI QA", email: "qa@example.test" };
 const peerAccount = { sub: "ui-peer", name: "KOWRK UI Peer", email: "peer@example.test" };
@@ -75,6 +77,8 @@ const gdURL = `http://127.0.0.1:${gd.address().port}`;
 const binary = resolve(process.env.KOWRK_TEST_BINARY ?? "target/debug/kowrk");
 const callsOnly = process.env.KOWRK_UI_CALLS_ONLY === "1";
 const livekit = process.env.KOWRK_UI_LIVEKIT_URL;
+const callQualityFixture = process.env.KOWRK_UI_CALL_QUALITY === "1";
+if (callQualityFixture) assert.ok(callsOnly && livekit, "Call quality requires the local LiveKit call test");
 const peerGD = peerBundle ? createServer(identityHandler(peerAccount)) : null;
 if (peerGD) {
   assert.ok(livekit, "Two-client handoff requires a local LiveKit");
@@ -93,6 +97,7 @@ const env = {
 };
 let server, pid, peerPID, api, peerSocket, logs = "";
 let outboxFixture, outboxPath, stagedVoice;
+let callQuality;
 function post(path, token, body) {
   return fetch(`http://${api}${path}`, {
     method: "POST",
@@ -166,6 +171,130 @@ async function launch(app = bundle, identity = gdURL, suffix = "") {
   }
   await waitFor("Desktop process did not start", () => pids(app)[0]);
   return pids(app)[0];
+}
+
+async function desktopCallQuality() {
+  const upstreamURL = new URL(livekit);
+  assert.equal(upstreamURL.protocol, "ws:");
+  assert.equal(upstreamURL.hostname, "127.0.0.1");
+  const connections = new Set();
+  let rejectedAttempts = 0;
+  let signalingRestoredAt;
+  let fullReconnect;
+  const unavailable = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+  const proxy = createTCPServer(socket => {
+    const upstream = createConnection(Number(upstreamURL.port), "127.0.0.1");
+    socket.once("close", () => { connections.delete(socket); upstream.destroy(); });
+    upstream.once("close", () => socket.destroy());
+    socket.on("error", () => socket.destroy());
+    upstream.on("error", () => upstream.destroy());
+    socket.once("data", request => {
+      const headers = request.toString();
+      const path = headers.match(/^GET (\/rtc(?:\/v1)?\?\S+)/)?.[1];
+      if (path) {
+        if (fullReconnect && new URL(path, upstreamURL).searchParams.get("reconnect") === "1") {
+          fullReconnect.quickAttempts++;
+          if (fullReconnect.quickAttempts === 1) {
+            const key = headers.match(/^Sec-WebSocket-Key: ([^\r\n]+)/im)[1];
+            const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+            socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+              `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+            fullReconnect.stalledAt = performance.now();
+          } else {
+            fullReconnect.waitedForJoin ??= performance.now() - fullReconnect.stalledAt;
+            socket.end(unavailable);
+          }
+          return;
+        }
+        if (fullReconnect) fullReconnect.started = true;
+        if (rejectedAttempts > 0) {
+          socket.end(unavailable);
+          if (--rejectedAttempts === 0) signalingRestoredAt = performance.now();
+          return;
+        }
+        connections.add(socket);
+      }
+      upstream.write(request);
+      socket.pipe(upstream);
+    });
+    upstream.pipe(socket);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  env.LIVEKIT_URL = `ws://127.0.0.1:${proxy.address().port}`;
+  const networkLabel = () => spawnSync(ax, [String(pid), "workspace", "call-network", "title"],
+    {encoding: "utf8", timeout: 5000}).stdout?.trim();
+  return {
+    async check(room, identity) {
+      const {participants} = await liveKitAdmin("ListParticipants", room, {room});
+      const sid = Buffer.from(participants.find(item => item.identity === identity).sid);
+      // LiveKit's protobuf: SignalResponse.connection_quality -> updates -> {participant_sid, quality}.
+      for (const [quality, label] of [[3, "Связь нестабильна"], [1, "Сеть хорошая"]]) {
+        const signal = Buffer.concat([Buffer.from([0x62, sid.length + 6, 0x0a, sid.length + 4, 0x0a, sid.length]),
+          sid, Buffer.from([0x10, quality])]);
+        assert.ok(connections.size, "No local LiveKit signaling socket");
+        for (const socket of connections) socket.write(Buffer.concat([Buffer.from([0x82, signal.length]), signal]));
+        const observed = new Set();
+        try {
+          await waitFor(`Call did not show «${label}» while connected`, () => {
+            const current = networkLabel();
+            observed.add(current);
+            return current === label;
+          }, 12);
+        } catch (error) {
+          assert.fail(`${error.message}. Observed: ${Array.from(observed).join(", ")}`);
+        }
+        assert.ok(snapshot().includes("В звонке: 1"), "Quality update ended the call");
+      }
+    },
+    async checkReconnect() {
+      rejectedAttempts = 4;
+      assert.ok(connections.size, "No signaling connection to interrupt");
+      for (const socket of connections) socket.destroy();
+      await waitFor("LiveKit did not start reconnecting", () => networkLabel() === "Переподключение…");
+      await waitFor("The signaling fixture did not reject four retries", () => signalingRestoredAt, 160);
+      await waitFor("LiveKit did not reconnect to the active call", () => {
+        const label = networkLabel();
+        return label && label !== "Переподключение…";
+      }, 60);
+      const seconds = (performance.now() - signalingRestoredAt) / 1000;
+      assert.ok(snapshot().includes("В звонке: 1"), "Reconnect failed to keep the active call");
+      assert.ok(seconds < 4.7, `It took ${seconds.toFixed(2)} s to resume after signaling was available`);
+      console.log(`LiveKit resumed after ${seconds.toFixed(2)} s with signaling restored`);
+    },
+    async checkFullReconnect() {
+      fullReconnect = { quickAttempts: 0 };
+      assert.ok(connections.size, "No signaling connection to interrupt");
+      for (const socket of connections) socket.destroy();
+      await waitFor("Full reconnect did not start after a stalled join", () =>
+        fullReconnect.started || fullReconnect.quickAttempts > 9, 240);
+      assert.ok(fullReconnect.waitedForJoin >= 6500, "The fixture must exercise the join-response timeout");
+      assert.ok(fullReconnect.started, `Full reconnect still had not started after ${fullReconnect.quickAttempts} quick attempts`);
+      await waitFor("Full reconnect did not restore the call", () => {
+        const label = networkLabel();
+        return label && label !== "Переподключение…" && label !== "Связь потеряна";
+      }, 60);
+      assert.ok(snapshot().includes("В звонке: 1"));
+      console.log(`LiveKit fully rejoined after ${fullReconnect.quickAttempts} quick attempts, including a stalled join`);
+      fullReconnect = undefined;
+    },
+    close() { for (const socket of connections) socket.destroy(); proxy.close(); },
+  };
+}
+
+async function liveKitAdmin(method, room, body) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = obj => Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const data = encode({alg: "HS256", typ: "JWT"}) + "." +
+    encode({iss: env.LIVEKIT_API_KEY, nbf: now, exp: now + 30, video: {roomAdmin: true, room}});
+  const jwt = data + "." + createHmac("sha256", env.LIVEKIT_API_SECRET).update(data).digest("base64url");
+  const response = await fetch(env.LIVEKIT_API_URL + "/twirp/livekit.RoomService/" + method, {
+    method: "POST", headers: {authorization: "Bearer " + jwt, "content-type": "application/json"},
+    body: JSON.stringify(body),
+  });
+  if (method === "RemoveParticipant" && response.status === 404) return;
+  assert.ok(response.ok, method + ": " + response.status);
+  return response.json();
 }
 
 async function relaunch() {
@@ -350,6 +479,7 @@ async function handoff(chat, peer) {
 
 try {
   execFileSync("swiftc", ["tests/desktop-ui-ax.swift", "-o", ax]);
+  if (callQualityFixture) callQuality = await desktopCallQuality();
   for (const user of [account, peerAccount]) execFileSync(binary, ["members", "invite", user.email], { env });
   server = spawn(binary, [], { env, stdio: ["ignore", "ignore", "pipe"] });
   server.stderr.on("data", chunk => { logs += chunk; });
@@ -387,7 +517,8 @@ try {
   const scope = `${origin}#${owner.user.id}`;
   outboxPath = join(homedir(), "Library/Application Support/ru.generaldigits.kowrk.swift/Outbox",
     createHash("sha256").update(scope).digest("hex"));
-  if (outboxOnly || screenShareOnly) {
+  const seededSession = outboxOnly || attachmentsOnly || screenShareOnly || callQualityFixture;
+  if (seededSession) {
     // Keep chat tests independent of the system-wide custom-scheme sign-in callback.
     await saveFixtureSession(origin, owner.token);
   }
@@ -397,7 +528,7 @@ try {
     outboxFixture = item;
   }
   pid = await launch(bundle, gdURL, outboxSuffix);
-  if (!outboxOnly && !screenShareOnly) {
+  if (!seededSession) {
     await waitFor("Sign-in screen did not open", () => snapshot().includes("Рабочая площадка команды"));
     if (authOnly) {
       assert.equal(browserStarts, 0, "Auth must stay closed until the user signs in");
@@ -413,7 +544,66 @@ try {
   await waitFor("Direct chat did not show the attachment", () => snapshot().includes("preview-fixture.txt"));
   assert.ok(!snapshot().includes("Общий чат"));
 
-  if (outboxOnly) {
+  async function checkAttachmentBatch() {
+    const history = async () => {
+      const response = await fetch(`http://${api}/v1/conversations/${chat.id}/messages`, {
+        headers: { authorization: `Bearer ${peer.token}` },
+      });
+      assert.ok(response.ok);
+      return response.json();
+    };
+    const chooseFiles = async (directory, names) => {
+      await mkdir(directory);
+      await Promise.all(names.map(name => writeFile(join(directory, name), name)));
+      if (names[0].includes("too-big")) await truncate(join(directory, names[0]), 51 * 1024 * 1024);
+      appUI("set frontmost to true");
+      await waitFor("Attachment button did not become available", () =>
+        spawnSync(ax, [String(pid), "workspace", "Прикрепить файл", "enabled"], {timeout: 5000}).status === 0);
+      press("Прикрепить файл");
+      const pickerOpen = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
+      await waitFor("File picker did not open", pickerOpen);
+      const goToFolderOpen = () => appUI('exists sheet 1 of sheet 1 of window "KOWRK"') === "true";
+      await waitFor("Go to Folder did not open", async () => {
+        if (goToFolderOpen()) return true;
+        appUI('set frontmost to true\nkey code 5 using {command down, shift down}');
+        await delay(250);
+        return goToFolderOpen();
+      }, 6);
+      appUI("key code 0 using command down");
+      execFileSync(ax, ["paste-text", directory + "/"]);
+      await waitFor("Go to Folder did not receive the fixture path", () => appUI(
+        'value of text field 1 of sheet 1 of sheet 1 of window "KOWRK"') === directory + "/");
+      await waitFor("Go to Folder did not suggest the fixture directory", () => appUI(
+        'entire contents of scroll area 1 of sheet 1 of sheet 1 of window "KOWRK"').includes(directory.split("/").at(-1)));
+      appUI("key code 36");
+      await waitFor("Picker did not show the fixture folder", () =>
+        pickerOpen() && appUI('entire contents of sheet 1 of window "KOWRK"').includes(names[0]));
+      appUI('key code 0 using command down\nkey code 36');
+      await waitFor("File picker did not accept the selection", () => !pickerOpen());
+      await waitFor("The composer did not retain both selected files", () => names.every(name => snapshot().includes(name)));
+    };
+    const delivered = ["01-first.txt", "02-second.txt"];
+    await chooseFiles(join(data, "documents"), delivered);
+    press("Отправить · ↩. Новая строка · ⇧↩");
+    await waitFor("One Send did not deliver both files", async () =>
+      (await history()).filter(item => delivered.includes(item.attachment?.name)).length === delivered.length);
+    const [tooBig, retry] = ["01-too-big.txt", "02-retry.txt"];
+    await chooseFiles(join(data, "retry"), [tooBig, retry]);
+    press("Отправить · ↩. Новая строка · ⇧↩");
+    await waitFor("A rejected file did not leave the rest in the composer", () => {
+      const current = snapshot();
+      return current.includes(tooBig) && current.includes(retry) && current.includes("50");
+    });
+    assert.ok(!(await history()).some(item => item.attachment?.name === retry));
+    press(`Убрать вложение: ${tooBig}`);
+    press("Отправить · ↩. Новая строка · ⇧↩");
+    await waitFor("The remaining file did not send after removing the rejected one", async () =>
+      (await history()).some(item => item.attachment?.name === retry));
+    console.log("Attachment batch passed: one send, partial failure, removal, and retry");
+  }
+  if (attachmentsOnly) {
+    await checkAttachmentBatch();
+  } else if (outboxOnly) {
     const text = "Keychain recovery message";
     const composer = (action, ...args) =>
       execFileSync(ax, [String(pid), "workspace", "chat-composer-field", action, ...args], { encoding: "utf8", timeout: 5000 }).trim();
@@ -720,6 +910,16 @@ try {
       await waitFor("Incoming call to accept did not appear", incomingVisible);
       press(answer, peek);
       await waitFor("LiveKit call did not connect", () => snapshot().includes("В звонке: 1"));
+      if (callQuality && answer === "Ответить") {
+        const response = await post(ringPath, peer.token, {action: "ticket", call_id: acceptedID});
+        assert.equal(response.status, 200);
+        const {token} = await response.json();
+        const {video} = JSON.parse(Buffer.from(token.split(".")[1], "base64url"));
+        await callQuality.check(video.room, owner.user.id);
+        console.log("LiveKit quality passed: unstable status and recovery in the active call");
+        await callQuality.checkReconnect();
+        await callQuality.checkFullReconnect();
+      }
       press("К чатам");
       await waitFor("Connected call did not return to chats", () => hasButton("workspace", "Вернуться к звонку"));
       press("Вернуться к звонку");
@@ -748,6 +948,7 @@ try {
   }
   }
 } finally {
+  callQuality?.close();
   peerSocket?.close();
   if (pid && pids().includes(pid)) {
     process.kill(pid);

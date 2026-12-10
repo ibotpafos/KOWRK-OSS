@@ -23,7 +23,8 @@ final class ComposerAttachment {
     }
 }
 
-struct AttachmentDraft {
+struct AttachmentDraft: Identifiable {
+    var id: ObjectIdentifier { ObjectIdentifier(file) }
     let file: ComposerAttachment
     var bytes: Int64?
     var error: String?

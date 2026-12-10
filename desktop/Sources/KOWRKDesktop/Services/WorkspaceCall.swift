@@ -158,8 +158,12 @@ final class WorkspaceCall: NSObject {
                 try Task.checkCancellation()
                 let voiceEncoding = AudioEncoding(maxBitrate: AudioEncoding.presetMusic.maxBitrate,
                                                   bitratePriority: .high, networkPriority: .high)
+                // LiveKit reserves the last attempt for a full reconnect.
                 try await room.connect(url: url, token: token,
-                                       connectOptions: ConnectOptions(autoSubscribe: !encrypted, isDscpEnabled: true),
+                                       connectOptions: ConnectOptions(autoSubscribe: !encrypted,
+                                                                      reconnectAttempts: 10,
+                                                                      reconnectMaxDelay: 4,
+                                                                      isDscpEnabled: true),
                                        roomOptions: RoomOptions(defaultAudioPublishOptions: AudioPublishOptions(encoding: voiceEncoding,
                                                                                                                           dtx: !returningToMac, red: !encrypted),
                                                                 adaptiveStream: true, dynacast: true,

@@ -387,7 +387,7 @@ struct WorkspaceCallStatus: View {
             case .excellent: return ("Сеть отличная", WorkspaceTheme.online)
             case .good: return ("Сеть хорошая", WorkspaceTheme.online)
             case .poor: return ("Сеть слабая", .orange)
-            case .lost: return ("Связь потеряна", .red)
+            case .lost: return ("Связь нестабильна", .orange)
             case .unknown: return ("Оценка сети…", .secondary)
             @unknown default: return ("Оценка сети…", .secondary)
             }
