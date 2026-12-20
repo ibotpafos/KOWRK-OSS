@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>ru.generaldigits.kowrk.updates.agent</string>
-    <key>CFBundleName</key><string>KOWRK Updates</string>
+    <key>CFBundleName</key><string>Обновления Коврика</string>
     <key>CFBundleExecutable</key><string>KOWRKUpdateAgent</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>

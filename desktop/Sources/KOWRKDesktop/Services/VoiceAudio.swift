@@ -18,7 +18,7 @@ final class VoiceRecorder {
         let allowed = await MediaPermission.allowed(.audio)
         try Task.checkCancellation()
         guard allowed else { throw CocoaError(.fileReadNoPermission, userInfo: [
-            NSLocalizedDescriptionKey: "Разрешите KOWRK доступ к микрофону в настройках macOS"
+            NSLocalizedDescriptionKey: "Разрешите Коврику доступ к микрофону в настройках macOS"
         ]) }
         let url = FileManager.default.temporaryDirectory.appending(path: "kowrk-\(UUID()).m4a")
         let settings: [String: Any] = [

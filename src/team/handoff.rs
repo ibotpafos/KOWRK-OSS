@@ -64,7 +64,7 @@ fn store(
 fn update_required() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
-        "Откройте перенос в обновлённом KOWRK и Safari",
+        "Откройте перенос в обновлённом Коврике и Safari",
     )
 }
 

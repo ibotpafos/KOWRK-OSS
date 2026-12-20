@@ -156,7 +156,7 @@ function buttonSize(label, target = pid) {
     { encoding: "utf8", timeout: 5000 }).trim().split(/\s+/).map(Number);
 }
 const snapshot = (target = pid) => appUI(`try
-if exists window "KOWRK" then return entire contents of window "KOWRK"
+if exists window "Коврик" then return entire contents of window "Коврик"
 on error number -1728
 return ""
 end try`, target);
@@ -387,7 +387,7 @@ async function launchPeer(token) {
   peerPID = await launch(app, identity, "/handoff-peer/");
   if (!token) {
     await waitFor("Peer sign-in did not open", () => snapshot(peerPID).includes("Рабочая площадка команды"));
-    appUI('click button 1 of group 1 of window "KOWRK"', peerPID);
+    appUI('click button 1 of group 1 of window "Коврик"', peerPID);
   }
   await waitFor("Second account did not sign in", () => profileAttribute(peerPID) === "На связи");
   assert.equal(profileAttribute(peerPID, "title"), peerAccount.name);
@@ -454,7 +454,7 @@ async function twoClientDiagnostics(peerToken) {
     appUI("set visible to false");
     await waitFor("Recipient did not hide", () => appUI("get visible") === "false");
   } else {
-    appUI('click (first button of window "KOWRK" whose subrole is "AXCloseButton")');
+    appUI('click (first button of window "Коврик" whose subrole is "AXCloseButton")');
     await waitFor("Recipient chat window did not close", () => snapshot() === "");
   }
   appUI("set frontmost to true", peerPID);
@@ -631,9 +631,9 @@ try {
       await waitFor("Attachment button did not become available", () =>
         spawnSync(ax, [String(pid), "workspace", "Прикрепить файл", "enabled"], {timeout: 5000}).status === 0);
       press("Прикрепить файл");
-      const pickerOpen = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
+      const pickerOpen = () => appUI('exists sheet 1 of window "Коврик"') === "true";
       await waitFor("File picker did not open", pickerOpen);
-      const goToFolderOpen = () => appUI('exists sheet 1 of sheet 1 of window "KOWRK"') === "true";
+      const goToFolderOpen = () => appUI('exists sheet 1 of sheet 1 of window "Коврик"') === "true";
       await waitFor("Go to Folder did not open", async () => {
         if (goToFolderOpen()) return true;
         appUI('set frontmost to true\nkey code 5 using {command down, shift down}');
@@ -643,12 +643,12 @@ try {
       appUI("key code 0 using command down");
       execFileSync(ax, ["paste-text", directory]);
       await waitFor("Go to Folder did not receive the fixture path", () => appUI(
-        'value of text field 1 of sheet 1 of sheet 1 of window "KOWRK"') === directory);
+        'value of text field 1 of sheet 1 of sheet 1 of window "Коврик"') === directory);
       await waitFor("Go to Folder did not suggest the fixture directory", () => appUI(
-        'entire contents of scroll area 1 of sheet 1 of sheet 1 of window "KOWRK"').includes(directory.split("/").at(-1)));
+        'entire contents of scroll area 1 of sheet 1 of sheet 1 of window "Коврик"').includes(directory.split("/").at(-1)));
       appUI("key code 36");
       await waitFor("Picker did not show the fixture folder", () =>
-        pickerOpen() && appUI('entire contents of sheet 1 of window "KOWRK"').includes(names[0]));
+        pickerOpen() && appUI('entire contents of sheet 1 of window "Коврик"').includes(names[0]));
       appUI('key code 0 using command down\nkey code 36');
       await waitFor("File picker did not accept the selection", () => !pickerOpen());
       await waitFor("The composer did not retain both selected files", () => names.every(name => snapshot().includes(name)));
@@ -687,7 +687,7 @@ try {
       await waitFor("Sign-in control did not appear", () => hasButton("workspace", "Войти через gdmuz.com"));
       press("Войти через gdmuz.com");
     } else {
-      appUI('click button 1 of group 1 of window "KOWRK"');
+      appUI('click button 1 of group 1 of window "Коврик"');
     }
   }
   await waitFor("Fixture account did not sign in", () => profileAttribute() === "На связи", 150);
@@ -718,7 +718,7 @@ try {
     press("Включить уведомления");
     escape();
     await waitFor("Escape did not return to the conversation", () => hasButton("workspace", "Прикрепить файл"));
-    const newChatVisible = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
+    const newChatVisible = () => appUI('exists sheet 1 of window "Коврик"') === "true";
     press("Новый чат");
     await waitFor("New chat did not open from the sidebar", newChatVisible);
     escape();
@@ -749,13 +749,13 @@ try {
     };
     await waitFor("Test chat did not receive keyboard focus", () =>
       appUI("set frontmost to true\nreturn frontmost") === "true");
-    appUI('set size of window "KOWRK" to {760, 520}');
+    appUI('set size of window "Коврик" to {760, 520}');
     checkComposerLayout("Записать голосовое сообщение");
     composer("set-value", text);
     await waitFor("The microphone did not switch to Send", () => hasButton("workspace", "Отправить"));
     checkComposerLayout("Отправить");
     composer("set-value", "");
-    appUI('set size of window "KOWRK" to {1120, 720}');
+    appUI('set size of window "Коврик" to {1120, 720}');
     for (let index = 0; index < 24; index++) {
       peerSocket.send(JSON.stringify({ type: "send", kind: "text", client_id: randomUUID(),
         conversation_id: chat.id, text: `History fixture ${index}\nSecond line` }));
@@ -815,7 +815,7 @@ try {
     const headerCenter = headerInset + buttonSize("Позвонить")[1] / 2;
     assert.ok(headerCenter >= 30 && headerCenter < 48,
       `Chat toolbar must stay near the top edge (call button center ${headerCenter})`);
-    const windowButton = role => appUI(`exists (first button of window "KOWRK" whose subrole is "${role}")`) === "true";
+    const windowButton = role => appUI(`exists (first button of window "Коврик" whose subrole is "${role}")`) === "true";
     assert.ok(windowButton("AXCloseButton"), "Missing the native close button");
     assert.ok(windowButton("AXMinimizeButton"), "Missing the native minimize button");
     assert.ok(windowButton("AXZoomButton") || windowButton("AXFullScreenButton"), "Missing the native zoom button");
@@ -861,7 +861,7 @@ try {
       return (await response.json()).find(item => item.id === chat.id)?.peer_read >= seq;
     });
     press("Прикрепить файл");
-    const fileSheetOpen = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
+    const fileSheetOpen = () => appUI('exists sheet 1 of window "Коврик"') === "true";
     await waitFor("Separate attachment button did not open the file picker", fileSheetOpen);
     escape();
     await waitFor("File picker did not close", () => !fileSheetOpen());
@@ -910,7 +910,7 @@ try {
       hasButton("workspace", "Позвонить") && composer("value") === savedDraft);
     appUI("set frontmost to true\nkey code 43 using {command down}");
     await waitFor("Command-comma did not open settings", () => settingsVisible());
-    appUI('set size of window "KOWRK" to {760, 520}');
+    appUI('set size of window "Коврик" to {760, 520}');
     press("Участники");
     await waitFor("Members settings did not load at the minimum window size", () =>
       hasButton("workspace", "Пригласить"));
@@ -1004,8 +1004,8 @@ try {
     }
   } else {
   if (!callsOnly) {
-    const sheetOpen = () => appUI('exists sheet 1 of window "KOWRK"') === "true";
-    press("Открыть внутри KOWRK");
+    const sheetOpen = () => appUI('exists sheet 1 of window "Коврик"') === "true";
+    press("Открыть внутри Коврика");
     await waitFor("Attachment preview did not open in KOWRK", sheetOpen);
     await waitFor("Preview did not download the attached file", () => logs.includes("GET /v1/attachments/{id} 200"));
     escape();
@@ -1137,11 +1137,11 @@ try {
     console.log("LiveKit UI passed: audio and video answer actions, browse chats while connected, local and remote hangup, search after hangup");
   }
     const socketConnections = (logs.match(/GET \/v1\/events 101/g) ?? []).length;
-    appUI('click (first button of window "KOWRK" whose subrole is "AXCloseButton")');
+    appUI('click (first button of window "Коврик" whose subrole is "AXCloseButton")');
     await waitFor("Workspace did not close", () => snapshot() === "");
     appUI(`tell menu bar item "Рабочая площадка" of menu bar 1
       click
-      click menu item "Открыть KOWRK" of menu 1
+      click menu item "Открыть Коврик" of menu 1
     end tell`);
     await waitFor("Workspace did not reopen with the signed-in account", () => profileAttribute() === "На связи");
     assert.deepEqual(pids(), [pid], "Reopen must reuse the original process");

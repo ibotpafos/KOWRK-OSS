@@ -16,7 +16,7 @@ struct WorkspaceCallPanel: View {
                     .environment(\.colorScheme, .dark)
             } else {
                 VStack(spacing: 12) {
-                    WorkspaceAvatar(name: chat?.title ?? "KOWRK", size: 72)
+                    WorkspaceAvatar(name: chat?.title ?? "Коврик", size: 72)
                     Text(chat?.title ?? "Звонок")
                         .font(.title2.weight(.semibold))
                         .multilineTextAlignment(.center)

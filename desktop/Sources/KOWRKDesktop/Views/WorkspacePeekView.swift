@@ -84,9 +84,9 @@ struct WorkspacePeekView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(expanded ? "Свернуть предпросмотр" : "Открыть предпросмотр KOWRK")
+        .accessibilityLabel(expanded ? "Свернуть предпросмотр" : "Открыть предпросмотр Коврика")
         .accessibilityValue(store.incomingCall != nil ? "Входящий звонок" : "")
-        .help(expanded ? "Свернуть предпросмотр · Esc" : "Открыть предпросмотр KOWRK")
+        .help(expanded ? "Свернуть предпросмотр · Esc" : "Открыть предпросмотр Коврика")
     }
 
     private var edgeTab: some View {
@@ -95,7 +95,7 @@ struct WorkspacePeekView: View {
                 Image(systemName: indicator)
                     .foregroundStyle(WorkspaceTheme.accent)
                     .accessibilityHidden(true)
-                Text("KOWRK").fontWeight(.semibold)
+                Text("Коврик").fontWeight(.semibold)
                 Image(systemName: "chevron.left")
                     .font(.system(size: 7, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -106,7 +106,7 @@ struct WorkspacePeekView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Открыть предпросмотр KOWRK")
+        .accessibilityLabel("Открыть предпросмотр Коврика")
         .accessibilityValue(store.incomingCall != nil ? "Входящий звонок" : "")
     }
 
@@ -162,7 +162,7 @@ struct WorkspacePeekView: View {
     private var preview: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label("KOWRK", systemImage: indicator)
+                Label("Коврик", systemImage: indicator)
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                     .contentShape(Rectangle())
@@ -194,7 +194,7 @@ struct WorkspacePeekView: View {
                 previewChats
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button("Открыть KOWRK", systemImage: "arrow.up.right") {
+            Button("Открыть Коврик", systemImage: "arrow.up.right") {
                 store.call.showsStage = false
                 openWorkspace(nil)
             }
@@ -209,7 +209,7 @@ struct WorkspacePeekView: View {
     private var previewChats: some View {
         VStack(alignment: .leading, spacing: 6) {
             if store.user == nil {
-                Text("Войдите через gdmuz.com в окне KOWRK").foregroundStyle(.secondary)
+                Text("Войдите через gdmuz.com в окне Коврика").foregroundStyle(.secondary)
             } else if store.conversations.isEmpty {
                 Text("Диалогов пока нет").foregroundStyle(.secondary)
             } else {

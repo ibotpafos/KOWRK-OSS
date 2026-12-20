@@ -61,39 +61,39 @@ extension Array where Element == Message {
             return
         }
 
-        var bySequence = [Int64: Message](minimumCapacity: incoming.count)
-        for message in incoming {
-            bySequence[message.seq] = bySequence[message.seq].map { updated($0, message) } ?? message
+        // Server pages are already strictly ordered. Normalize only out-of-order or duplicate batches.
+        let page: [Message]
+        if zip(incoming, incoming.dropFirst()).allSatisfy({ $0.seq < $1.seq }) {
+            page = incoming
+        } else {
+            var bySequence = [Int64: Message](minimumCapacity: incoming.count)
+            for message in incoming {
+                bySequence[message.seq] = bySequence[message.seq].map { updated($0, message) } ?? message
+            }
+            page = bySequence.values.sorted { $0.seq < $1.seq }
         }
-        let page = bySequence.values.sorted { $0.seq < $1.seq }
-        guard let latest = last else {
-            self = page
+        if isEmpty || self[count - 1].seq < page[0].seq {
+            append(contentsOf: page)
             return
         }
-        if latest.seq < page[0].seq {
-            append(contentsOf: page)
-        } else {
-            var merged: [Message] = []
-            merged.reserveCapacity(count + page.count)
-            var i = 0
-            var j = 0
-            while i < count, j < page.count {
-                if self[i].seq < page[j].seq {
-                    merged.append(self[i])
-                    i += 1
-                } else {
-                    if self[i].seq == page[j].seq {
-                        merged.append(updated(self[i], page[j]))
-                        i += 1
-                    } else {
-                        merged.append(page[j])
-                    }
-                    j += 1
-                }
+
+        // Replace only the intersecting range, keeping gaps and newer checklist revisions.
+        let start = insertionIndex(forSequence: page[0].seq)
+        var index = start
+        var merged: [Message] = []
+        merged.reserveCapacity(page.count)
+        for message in page {
+            while index < count, self[index].seq < message.seq {
+                merged.append(self[index])
+                index += 1
             }
-            merged.append(contentsOf: self[i...])
-            merged.append(contentsOf: page[j...])
-            self = merged
+            if index < count, self[index].seq == message.seq {
+                merged.append(updated(self[index], message))
+                index += 1
+            } else {
+                merged.append(message)
+            }
         }
+        replaceSubrange(start..<index, with: merged)
     }
 }

@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE(conversation, sender, client_id)
 );
 
+CREATE INDEX IF NOT EXISTS messages_unread ON messages(conversation, seq, sender);
+CREATE INDEX IF NOT EXISTS messages_search_recent
+    ON messages(conversation, created_at DESC, seq DESC) WHERE text IS NOT NULL;
+CREATE INDEX IF NOT EXISTS conversations_by_b ON conversations(b);
+
 CREATE TABLE IF NOT EXISTS message_checklists (
     conversation TEXT NOT NULL,
     seq INTEGER NOT NULL,

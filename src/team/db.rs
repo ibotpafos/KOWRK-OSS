@@ -1,9 +1,7 @@
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{path::Path, sync::Arc};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
@@ -14,7 +12,8 @@ use super::{
 #[derive(Clone)]
 pub struct Db {
     writer: Arc<Mutex<Connection>>,
-    reader: Arc<tokio::sync::Mutex<Connection>>,
+    reader: Arc<Mutex<Connection>>,
+    search_reader: Arc<Mutex<Connection>>,
 }
 
 impl Db {
@@ -27,10 +26,15 @@ impl Db {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
         conn.execute_batch(include_str!("schema.sql"))?;
-        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        reader.busy_timeout(std::time::Duration::from_secs(4))?;
+        let open_reader = || -> rusqlite::Result<Connection> {
+            let db =
+                Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.busy_timeout(std::time::Duration::from_secs(4))?;
+            Ok(db)
+        };
+        let search_reader = open_reader()?;
         // Unicode-aware case folding for search; SQLite lower() only folds ASCII.
-        reader.create_scalar_function(
+        search_reader.create_scalar_function(
             "text_matches",
             2,
             rusqlite::functions::FunctionFlags::SQLITE_UTF8
@@ -43,7 +47,8 @@ impl Db {
         )?;
         Ok(Self {
             writer: Arc::new(Mutex::new(conn)),
-            reader: Arc::new(tokio::sync::Mutex::new(reader)),
+            reader: Arc::new(Mutex::new(open_reader()?)),
+            search_reader: Arc::new(Mutex::new(search_reader)),
         })
     }
 
@@ -51,8 +56,19 @@ impl Db {
         &self,
         f: impl FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
     ) -> ApiResult<T> {
-        let db = self.writer.clone();
-        tokio::task::spawn_blocking(move || f(&mut db.lock().expect("database mutex poisoned")))
+        // Wait asynchronously so queued requests never occupy Tokio's blocking workers.
+        let mut db = self.writer.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || f(&mut db))
+            .await
+            .map_err(ApiError::internal)?
+    }
+
+    pub async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> ApiResult<T> + Send + 'static,
+    ) -> ApiResult<T> {
+        let db = self.reader.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || f(&db))
             .await
             .map_err(ApiError::internal)?
     }
@@ -63,7 +79,7 @@ impl Db {
         query: String,
         direct_only: bool,
     ) -> ApiResult<Vec<StoredMessage>> {
-        let reader = self.reader.clone().lock_owned().await;
+        let reader = self.search_reader.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || search(&reader, &sub, &query, direct_only))
             .await
             .map_err(ApiError::internal)?
@@ -74,11 +90,10 @@ pub type Members = Option<(String, String)>;
 
 pub fn recipients(conn: &Connection, id: &str, sub: &str) -> ApiResult<Members> {
     let row: Option<(Option<String>, Option<String>)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT a,b FROM conversations WHERE id=?1 AND (id='team' OR a=?2 OR b=?2)",
-            params![id, sub],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        )?
+        .query_row(params![id, sub], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let (a, b) = row.ok_or(ApiError::missing())?;
     Ok(a.zip(b))
@@ -150,17 +165,16 @@ pub fn attach_session(
 }
 
 pub fn user_for_token(conn: &Connection, hash: &[u8]) -> ApiResult<User> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT m.sub,m.name FROM sessions s JOIN members m ON m.sub=s.sub
          WHERE s.token=?1 AND m.enabled=1 AND s.expires>?2",
-        params![hash, now()],
-        |r| {
-            Ok(User {
-                id: r.get(0)?,
-                name: r.get(1)?,
-            })
-        },
-    )
+    )?
+    .query_row(params![hash, now()], |r| {
+        Ok(User {
+            id: r.get(0)?,
+            name: r.get(1)?,
+        })
+    })
     .optional()?
     .ok_or(ApiError::unauthorized())
 }
@@ -171,10 +185,53 @@ mod tests {
     use axum::http::StatusCode;
 
     #[tokio::test]
+    async fn session_lookup_reads_committed_state_while_writer_is_busy() {
+        let dir = std::env::temp_dir().join(format!("kowrk-db-{}", Uuid::new_v4()));
+        let db = Db::open(&dir).unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let write = tokio::spawn({
+            let db = db.clone();
+            async move {
+                db.run(move |conn| {
+                    member_command(conn, "invite", "member@example.test")?;
+                    attach_session(
+                        conn,
+                        "member",
+                        "Member",
+                        "member@example.test",
+                        &[1; 32],
+                        SessionLifetime::UntilRevoked,
+                    )?;
+                    let tx = conn.transaction()?;
+                    tx.execute("DELETE FROM sessions", [])?;
+                    started.send(()).unwrap();
+                    wait.blocking_recv().unwrap();
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await
+            }
+        });
+        ready.await.unwrap();
+        let lookup = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            super::super::lookup(&db, [1; 32]),
+        )
+        .await;
+        release.send(()).unwrap();
+        write.await.unwrap().unwrap();
+        assert!(super::super::lookup(&db, [1; 32]).await.is_err());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(lookup.unwrap().unwrap().id, "member");
+    }
+
+    #[tokio::test]
     async fn search_does_not_hold_the_writer() {
         let dir = std::env::temp_dir().join(format!("kowrk-db-{}", uuid::Uuid::new_v4()));
         let db = Db::open(&dir).unwrap();
-        let reader = db.reader.lock().await;
+        let reader = db.search_reader.lock().await;
         let search = tokio::spawn({
             let db = db.clone();
             async move { db.search("member".into(), "fixture".into(), false).await }
@@ -384,7 +441,7 @@ pub(super) fn rooms_for_refresh(
 }
 
 pub fn listing(conn: &Connection, sub: &str) -> ApiResult<Vec<Conversation>> {
-    let mut query = conn.prepare(
+    let mut query = conn.prepare_cached(
         "SELECT c.id,COALESCE(m.name,'Общий чат'), c.call_started, COALESCE(r.seq,0), m.sub,
              (SELECT COUNT(*) FROM messages x
               WHERE x.conversation=c.id AND x.seq>COALESCE(mine.seq,0) AND x.sender<>?1),
@@ -561,7 +618,7 @@ pub fn history(
     };
     let query = format!("{SELECT_MESSAGE} WHERE m.conversation=?1 AND {condition} LIMIT 50");
     let mut out = conn
-        .prepare(&query)?
+        .prepare_cached(&query)?
         .query_map(params![id, cursor], message_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if after.is_none() {
@@ -570,7 +627,6 @@ pub fn history(
     Ok(out)
 }
 
-// shortcut: scan message text in the user's conversations; use an index if their histories grow.
 fn search(
     conn: &Connection,
     sub: &str,
@@ -581,14 +637,36 @@ fn search(
     if query.chars().count() < 2 || query.len() > 200 {
         return Ok(vec![]);
     }
+    // At most 50 hits per chat can make the final page. Only probe long histories.
+    // If the probe misses, scan forward instead of seeking backwards for every row.
+    // IN deduplicates overlapping hits before loading attachments and checklists.
     let sql = format!(
-        "{SELECT_MESSAGE} WHERE m.conversation IN
-             (SELECT id FROM conversations WHERE (?3=0 AND id='team') OR a=?2 OR b=?2)
-         AND m.text IS NOT NULL AND text_matches(m.text, ?1)
-         ORDER BY m.created_at DESC, m.seq DESC, m.rowid LIMIT 50"
+        "{SELECT_MESSAGE} WHERE m.rowid IN (
+             SELECT hit.rowid FROM conversations c CROSS JOIN messages hit
+             WHERE ((?3=0 AND c.id='team') OR c.a=?2 OR c.b=?2)
+               AND hit.rowid IN (
+                   WITH recent AS MATERIALIZED (
+                       SELECT id FROM (
+                           SELECT rowid AS id, text FROM messages
+                           WHERE c.last_seq>4096 AND conversation=c.id AND text IS NOT NULL
+                           ORDER BY created_at DESC, seq DESC LIMIT 4096
+                       ) WHERE text_matches(text, ?1) LIMIT 50
+                   )
+                   SELECT id FROM recent
+                   UNION ALL
+                   SELECT id FROM (
+                       SELECT m.rowid AS id FROM (SELECT COUNT(*) AS n FROM recent)
+                       CROSS JOIN messages m
+                       WHERE n<50 AND m.conversation=c.id AND m.seq>0 AND text_matches(m.text, ?1)
+                       ORDER BY m.created_at DESC, m.seq DESC LIMIT 50
+                   )
+               )
+             ORDER BY hit.created_at DESC, hit.seq DESC, hit.rowid LIMIT 50
+         )
+         ORDER BY m.created_at DESC, m.seq DESC, m.rowid"
     );
     Ok(conn
-        .prepare(&sql)?
+        .prepare_cached(&sql)?
         .query_map(params![query.to_lowercase(), sub, direct_only], message_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }

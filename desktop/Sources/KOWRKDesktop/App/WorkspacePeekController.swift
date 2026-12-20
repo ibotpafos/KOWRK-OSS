@@ -20,7 +20,7 @@ final class WorkspacePeekController: NSObject, NSWindowDelegate {
     private lazy var panel: PeekPanel = {
         let panel = PeekPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: true)
-        panel.title = "Предпросмотр KOWRK"
+        panel.title = "Предпросмотр Коврика"
         panel.setAccessibilityIdentifier("workspace-peek")
         panel.isOpaque = false
         panel.backgroundColor = .clear

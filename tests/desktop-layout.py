@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a separate Mac fixture, with neither login nor a real call."""
 import os
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -12,6 +13,9 @@ desktop = root / "desktop"
 dist = root / "dist"
 release_core = Path("native/target/swift-core/release/libkowrk_native.a")
 app = dist / "KOWRK Swift.app"
+with (app / "Contents/Info.plist").open("rb") as info:
+    metadata = plistlib.load(info)
+    assert metadata["CFBundleDisplayName"] == metadata["CFBundleName"] == "Коврик"
 
 
 def run(*args, **options):

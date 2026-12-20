@@ -179,7 +179,7 @@ final class VoiceTranscriber {
 
         var errorDescription: String? {
             switch self {
-            case .permission: "Разрешите KOWRK распознавать речь в настройках macOS."
+            case .permission: "Разрешите Коврику распознавать речь в настройках macOS."
             case .unavailable: "Распознавание этого языка на устройстве недоступно."
             case .empty: "Речь не распознана. Проверьте язык записи."
             case .recognition: "Не удалось распознать запись. Проверьте язык и попробуйте снова."

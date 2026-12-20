@@ -13,7 +13,7 @@ struct KowrkApp: App {
     @AppStorage("workspaceAppearance") private var appearance = WorkspaceAppearance.system
 
     var body: some Scene {
-        Window("KOWRK", id: "workspace") {
+        Window("Коврик", id: "workspace") {
             VStack(spacing: 0) {
                 WorkspaceUpdateBanner(appDelegate: appDelegate)
                 WorkspaceView(store: store, appearance: $appearance)
@@ -203,8 +203,8 @@ private struct WorkspaceCommands: Commands {
             .keyboardShortcut(",")
         }
         CommandMenu("Рабочая площадка") {
-            Button("Открыть KOWRK") { openWindow(id: "workspace") }
-            Button("Предпросмотр KOWRK", action: peek.openPreview)
+            Button("Открыть Коврик") { openWindow(id: "workspace") }
+            Button("Предпросмотр Коврика", action: peek.openPreview)
                 .keyboardShortcut("m", modifiers: [.command, .shift])
             Divider()
             Button("Новый чат") { start?() }
