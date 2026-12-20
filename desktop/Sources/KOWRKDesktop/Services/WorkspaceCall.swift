@@ -173,11 +173,12 @@ final class WorkspaceCall: NSObject {
                 try Task.checkCancellation()
                 let voiceEncoding = AudioEncoding(maxBitrate: AudioEncoding.presetMusic.maxBitrate,
                                                   bitratePriority: .high, networkPriority: .high)
-                // LiveKit reserves the last attempt for a full reconnect.
+                // Leave time for the final full join within the server's 30 s lone-peer grace,
+                // even if a quick attempt stalls waiting for the join response.
                 try await room.connect(url: url, token: token,
                                        connectOptions: ConnectOptions(autoSubscribe: !encrypted,
                                                                       reconnectAttempts: 10,
-                                                                      reconnectMaxDelay: 4,
+                                                                      reconnectMaxDelay: 1.5,
                                                                       isDscpEnabled: true),
                                        roomOptions: RoomOptions(defaultAudioPublishOptions: AudioPublishOptions(encoding: voiceEncoding,
                                                                                                                           dtx: !returningToMac, red: !encrypted),
@@ -220,7 +221,7 @@ final class WorkspaceCall: NSObject {
                         if self.room === room { self.error = "Не удалось включить микрофон" }
                     }
                 } else if !muted, self.room === room {
-                    error = "Разрешите KOWRK доступ к микрофону в настройках macOS"
+                    error = "Разрешите Коврику доступ к микрофону в настройках macOS"
                 }
                 if self.room === room, !returningToMac {
                     if let onMicrophone {
@@ -309,7 +310,7 @@ final class WorkspaceCall: NSObject {
         self.phoneTransferRequest = nil
         if url.scheme == "https" {
             let activity = phoneHandoffActivity ?? NSUserActivity(activityType: "ru.generaldigits.kowrk.call")
-            activity.title = "Продолжить звонок KOWRK"
+            activity.title = "Продолжить звонок в Коврике"
             activity.isEligibleForHandoff = true
             activity.isEligibleForSearch = false
             activity.isEligibleForPublicIndexing = false
@@ -423,7 +424,7 @@ final class WorkspaceCall: NSObject {
         changeMedia("Не удалось изменить состояние микрофона") { room in
             let enabled = !self.microphone
             if enabled, !(await MediaPermission.allowed(.audio)) {
-                self.error = "Разрешите KOWRK доступ к микрофону в настройках macOS"
+                self.error = "Разрешите Коврику доступ к микрофону в настройках macOS"
                 return
             }
             try Task.checkCancellation()
@@ -465,7 +466,7 @@ final class WorkspaceCall: NSObject {
     private func setCamera(_ enabled: Bool, in room: Room) async throws {
         try Task.checkCancellation()
         if enabled, !(await MediaPermission.allowed(.video)) {
-            if self.room === room { error = "Разрешите KOWRK доступ к камере в настройках macOS" }
+            if self.room === room { error = "Разрешите Коврику доступ к камере в настройках macOS" }
             return
         }
         try Task.checkCancellation()

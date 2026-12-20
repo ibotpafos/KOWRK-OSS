@@ -42,7 +42,7 @@ final class WorkspaceStore {
     let call = WorkspaceCall()
     var incomingCall: String? { incomingAlert.conversationID }
     var incomingCallName: String {
-        incomingCallerName ?? conversations.first { $0.id == incomingCall }?.title ?? "KOWRK"
+        incomingCallerName ?? conversations.first { $0.id == incomingCall }?.title ?? "Коврик"
     }
     private var incomingCallerName: String?
     private var incomingRingID: String?
@@ -225,7 +225,7 @@ final class WorkspaceStore {
         let bridge = RustBridge()
         guard bridge.available else {
             initialized = true
-            notice = "Не удалось запустить ядро KOWRK"
+            notice = "Не удалось запустить ядро Коврика"
             return
         }
         self.bridge = bridge
@@ -276,7 +276,7 @@ final class WorkspaceStore {
         guard let id = loginRequestID, id == event.request_id else { return }
         guard let url = event.login_url, let window = NSApp.keyWindow ?? NSApp.mainWindow else {
             cancelLogin()
-            notice = "Откройте окно KOWRK и повторите вход."
+            notice = "Откройте окно Коврика и повторите вход."
             return
         }
         let sheet = WorkspaceSignIn(window: window)
@@ -309,7 +309,7 @@ final class WorkspaceStore {
     func continuePhoneCall(_ id: UUID) {
         guard user != nil else {
             waitingPhoneReturn = id
-            notice = "Войдите в тот же аккаунт KOWRK, чтобы продолжить звонок"
+            notice = "Войдите в тот же аккаунт Коврика, чтобы продолжить звонок"
             return
         }
         waitingPhoneReturn = nil
@@ -880,7 +880,7 @@ final class WorkspaceStore {
     @discardableResult
     private func request(_ command: Command) -> Bool {
         guard bridge?.send(command) == true else {
-            notice = "Ядро KOWRK недоступно или команда слишком велика"
+            notice = "Ядро Коврика недоступно или команда слишком велика"
             return false
         }
         return true
@@ -984,7 +984,7 @@ final class WorkspaceStore {
                 let origin = ProcessInfo.processInfo.environment["KOWRK_API_URL"] ?? "https://meet.gdmuz.com"
                 let warningKey = "kowrk.legacyOutboxNotice.\(origin)"
                 if event.legacy_outbox == true, !UserDefaults.standard.bool(forKey: warningKey) {
-                    let text = "На этом Mac есть неотправленные сообщения из старой версии KOWRK. Они не отправлены: старая очередь не привязана к аккаунту."
+                    let text = "На этом Mac есть неотправленные сообщения из старой версии Коврика. Они не отправлены: старая очередь не привязана к аккаунту."
                     notice = [event.message, text].compactMap { $0 }.joined(separator: " ")
                     UserDefaults.standard.set(true, forKey: warningKey)
                 }

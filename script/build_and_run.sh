@@ -86,7 +86,8 @@ if [[ "$mode" == --swift-test ]]; then
   # API requests use absolute paths. A distinct base URL scopes the test client’s outbox.
   /usr/libexec/PlistBuddy \
     -c 'Set :CFBundleIdentifier ru.generaldigits.kowrk.swift.test' \
-    -c 'Set :CFBundleName KOWRK Test' \
+    -c 'Set :CFBundleName Коврик Тест' \
+    -c 'Set :CFBundleDisplayName Коврик Тест' \
     -c 'Add :LSEnvironment dict' \
     -c 'Add :LSEnvironment:KOWRK_API_URL string https://meet.gdmuz.com/test-client/' \
     "$bundle/Contents/Info.plist"
@@ -100,7 +101,6 @@ if [[ "$mode" == --swift-release ]]; then
   install -m 755 "$swift_bin/KOWRKUpdateAgent" "$helper/Contents/MacOS/KOWRKUpdateAgent"
   sign "$helper"
   /usr/libexec/PlistBuddy \
-    -c 'Set :CFBundleName KOWRK' \
     -c "Set :CFBundleShortVersionString $version" \
     -c "Set :CFBundleVersion $build" \
     -c 'Add :SUFeedURL string https://github.com/ibotpafos/KOWRK-Releases/releases/latest/download/appcast.xml' \

@@ -109,7 +109,7 @@ const appUI = body => execFileSync("osascript", ["-", pid], {
     end run`,
   encoding: "utf8", timeout: 5000,
 });
-const snapshot = () => appUI('if exists window "KOWRK" then return entire contents of window "KOWRK"');
+const snapshot = () => appUI('if exists window "Коврик" then return entire contents of window "Коврик"');
 async function waitFor(message, check) {
   for (let attempt = 0; attempt < 48; attempt++) {
     if (await check()) return;
@@ -154,7 +154,7 @@ try {
   finishOlderPage();
   await waitFor("Reconnect catch-up was lost while loading an older page", () =>
     snapshot().includes("Missed during paging fixture"));
-  appUI('set size of window "KOWRK" to {760, 520}');
+  appUI('set size of window "Коврик" to {760, 520}');
   const sidebarFrame = part => {
     const result = spawnSync(ax, [pid, "workspace", `sidebar-chat-${part}-${chat}`, "frame"],
       { encoding: "utf8", timeout: 5000 });
@@ -177,7 +177,7 @@ try {
   if (button(latest)) press(latest);
   await waitFor("Image thumbnail did not appear in chat", () => button(image));
   press(image);
-  const previewOpen = () => appUI('return exists sheet 1 of window "KOWRK"').trim() === "true";
+  const previewOpen = () => appUI('return exists sheet 1 of window "Коврик"').trim() === "true";
   await waitFor("Image did not open from the thumbnail", previewOpen);
   appUI("set frontmost to true\nkey code 53");
   await waitFor("Image preview did not close", () => !previewOpen());

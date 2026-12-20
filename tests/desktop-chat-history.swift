@@ -69,6 +69,16 @@ enum ChatHistoryTests {
 
         if CommandLine.arguments.contains("--benchmark") {
             let loaded = try (1...10_000).map { try message($0) }
+            let overlap = try (9_976...10_025).map { try message($0, version: "-new") }
+            let timings = (0..<5).map { _ in
+                var history = loaded
+                let start = DispatchTime.now().uptimeNanoseconds
+                for _ in 0..<100 { history.mergeHistory(overlap) }
+                let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                precondition(history.count == 10_025 && history.last?.client_id == "msg-10025-new")
+                return Double(elapsed) / 1_000_000
+            }.sorted()
+            print("100 overlapping pages in 10,000-message history: median \(timings[2]) ms")
             let events = try (10_001...10_750).map { [try message($0)] }
             let workloads: [(String, (inout [Message], [Message]) -> Void)] = [
                 ("baseline", reference), ("optimized", { $0.mergeHistory($1) })

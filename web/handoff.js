@@ -115,7 +115,7 @@ async function connect() {
       ui.share.hidden = typeof navigator.share !== "function";
       ui.share.onclick = () => {
         if (session !== current || !current.ready) return;
-        void navigator.share({ title: "Продолжить звонок KOWRK на Mac", url: new URL(path, location.origin).href }).catch(() => {});
+        void navigator.share({ title: "Продолжить звонок в Коврике на Mac", url: new URL(path, location.origin).href }).catch(() => {});
       };
     }
     ui.status.textContent = encrypted ? "Защищённый звонок на iPhone" : "Звонок на iPhone";

@@ -67,7 +67,7 @@ private struct DiagnosticDetails: View {
         VStack(alignment: .leading, spacing: 6) {
             let app = report.version.map(String.init).joined(separator: ".")
             let macos = report.macos.map(String.init).joined(separator: ".")
-            Text("KOWRK \(app) (\(report.build)) · macOS \(macos)").font(.headline)
+            Text("Коврик \(app) (\(report.build)) · macOS \(macos)").font(.headline)
             if report.events.isEmpty { Text("Пока нет технических событий.").foregroundStyle(.secondary) }
             ForEach(Array(report.events.enumerated()), id: \.offset) { _, event in
                 Text("\(formatTime(event.time)) · \(event.kind.title)").font(.caption)

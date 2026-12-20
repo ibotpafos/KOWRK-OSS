@@ -277,9 +277,29 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
         for (let seq = 1001; seq <= 1051; seq++) {
           insert.run(seq, `search-team-fixture-${seq}`, alice.user.id, delivered.message.created_at + 1);
         }
-        assert.ok((await search(bob.token, "привет")).every(message => message.conversation_id === "team"));
+        const newest = await search(bob.token, "привет");
+        assert.deepEqual(newest.map(message => message.seq), Array.from({ length: 50 }, (_, i) => 1051 - i));
+        assert.ok(newest.every(message => message.conversation_id === "team"));
+        fixture.exec("UPDATE messages SET created_at=0 WHERE conversation='team' AND seq IN (1050,1051)");
+        const mixed = await search(bob.token, "привет");
+        assert.equal(mixed.length, 50);
+        assert.equal(mixed[0].seq, 1049);
+        assert.equal(mixed.at(-1).conversation_id, direct.id);
         const scoped = await (await http("/v1/search?q=привет&scope=direct", bob.token)).json();
         assert.deepEqual(scoped.map(message => message.conversation_id), [direct.id]);
+        const previous = fixture.prepare("SELECT last_seq FROM conversations WHERE id='team'").get();
+        try {
+          fixture.prepare(`WITH RECURSIVE page(i) AS (
+              SELECT 2000 UNION ALL SELECT i+1 FROM page WHERE i<7000
+            ) INSERT INTO messages SELECT 'team', i, 'search-team-fixture-' || i, ?,
+              'text', 'Длинная история', NULL, ? + i FROM page`).run(alice.user.id, delivered.message.created_at);
+          fixture.exec("UPDATE conversations SET last_seq=7000 WHERE id='team'");
+          const common = await search(bob.token, "ДЛИННАЯ");
+          assert.deepEqual(common.map(m => m.seq), Array.from({ length: 50 }, (_, i) => 7000 - i));
+          assert.deepEqual(await search(bob.token, "привет"), mixed);
+        } finally {
+          fixture.prepare("UPDATE conversations SET last_seq=? WHERE id='team'").run(previous.last_seq);
+        }
       } finally {
         fixture.exec("DELETE FROM messages WHERE conversation='team' AND client_id LIKE 'search-team-fixture-%'");
         fixture.close();
@@ -322,7 +342,10 @@ test("team access, realtime chat, replay, attachment privacy, revocation and res
       post(`/v1/conversations/${id}/ring`, token, {action, call_id});
     const state = (socket, callID, status, timeoutMs) => socket.next(event =>
       event.type === "direct_call" && event.call_id === callID && event.status === status, timeoutMs);
-    assert.match(await (await http("/mobile")).text(), /Звонки KOWRK/);
+    const home = await (await http("/")).text();
+    assert.match(home, /<title>Коврик<\/title>/);
+    assert.match(home, /<h1>Коврик<\/h1>/);
+    assert.match(await (await http("/mobile")).text(), /Звонки «Коврик»/);
     const login = await http("/mobile/login", null, { redirect: "manual" });
     assert.equal(login.status, 303);
     const gdLogin = new URL(login.headers.get("location"));

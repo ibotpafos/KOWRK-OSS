@@ -32,6 +32,7 @@ extension WorkspaceStore {
             try? await Task.sleep(for: .milliseconds(550))
             guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "workspace" }) ?? NSApp.windows.first
             else { fatalError("Workspace window unavailable") }
+            precondition(window.title == "Коврик", "Unexpected workspace title")
             for index in 61...260 {
                 notice = index % 2 == 0 ? "Собеседник уже участвует в звонке" : nil
                 conversations[0].call_active = index % 3 == 0

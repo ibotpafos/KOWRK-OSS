@@ -18,7 +18,7 @@ async function api(path, method = "GET", body) {
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(problem.message || "Не удалось связаться с KOWRK."), { status: response.status });
+    throw Object.assign(new Error(problem.message || "Не удалось связаться с Ковриком."), { status: response.status });
   }
   return response.status === 204 ? null : response.json();
 }
@@ -101,7 +101,7 @@ async function sendEnd(call) {
 }
 
 function prepareMedia(call) {
-  if (!sdk || !navigator.mediaDevices) throw new Error("Для звонков откройте KOWRK в Safari по HTTPS.");
+  if (!sdk || !navigator.mediaDevices) throw new Error("Для звонков откройте Коврик в Safari по HTTPS.");
   const { Room, RoomEvent, Track, createLocalAudioTrack } = sdk;
   const room = call.room = new Room();
   call.audio = new Set();
@@ -263,7 +263,7 @@ function event({ data }) {
   const { call_id: id, conversation_id: conversation, caller_id: caller, caller_name: name, status } = message;
   if (status === "ringing" && !active && caller !== user.id) {
     if (message.encrypted === true) {
-      ui.status.textContent = `Защищённый вызов от ${name}. Ответьте в KOWRK на Mac.`;
+      ui.status.textContent = `Защищённый вызов от ${name}. Ответьте в Коврике на Mac.`;
       return;
     }
     active = { id, conversation, name, stage: "incoming" };
@@ -298,7 +298,7 @@ function connectEvents() {
     if (socket !== connection) return;
     clearTimeout(signalRetry);
     signalRetry = undefined;
-    ui.status.textContent = "Восстанавливаем связь с KOWRK…";
+    ui.status.textContent = "Восстанавливаем связь с Ковриком…";
     drawCall();
     reconnect = setTimeout(async () => {
       try { await api("/v1/session/current"); }
@@ -329,7 +329,7 @@ ui.audio.onclick = () => { void active?.room.startAudio().catch(() => {}); };
 ui.share.onclick = () => {
   if (active?.stage !== "connected") return;
   const url = new URL(`/call-handoff/return/${active.returnCode}`, location.origin).href;
-  void navigator.share({ title: "Продолжить звонок KOWRK на Mac", url }).catch(() => {});
+  void navigator.share({ title: "Продолжить звонок в Коврике на Mac", url }).catch(() => {});
 };
 ui.logout.onclick = async () => {
   try {
@@ -360,7 +360,7 @@ ui.logout.onclick = async () => {
       ui.people.append(item);
     }
     ui.directory.hidden = false;
-    ui.status.textContent = "Подключаемся к KOWRK…";
+    ui.status.textContent = "Подключаемся к Коврику…";
     drawCall();
     connectEvents();
   } catch (error) {

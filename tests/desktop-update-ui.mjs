@@ -84,7 +84,7 @@ try {
     execFileSync("osascript", ["-", pid], {
       input: `on run argv
         tell application "System Events" to tell (first application process whose unix id is (item 1 of argv as integer))
-          if exists window "KOWRK" then return entire contents of window "KOWRK"
+          if exists window "Коврик" then return entire contents of window "Коврик"
         end tell
       end run`,
       encoding: "utf8", timeout: 5000,
@@ -95,7 +95,7 @@ try {
   const priorChecks = appcasts;
   execFileSync(ax, [...button, "press"], { timeout: 5000 });
   await waitFor("The update button did not trigger a Sparkle check", () => appcasts > priorChecks);
-  const window = "Обновление KOWRK";
+  const window = "Обновление Коврика";
   const hasButton = (label) => spawnSync(ax, [pid, window, label], { timeout: 5000 }).status === 0;
   const field = (id, attribute) => spawnSync(ax, [pid, window, id, attribute], { encoding: "utf8", timeout: 5000 });
   const press = (label) => execFileSync(ax, [pid, window, label, "press"], { timeout: 5000 });
@@ -123,7 +123,7 @@ try {
   await waitFor("The update window did not reopen", () => hasButton("Загрузить"));
   press("Загрузить");
   await waitFor("The download error did not appear in the KOWRK window", () =>
-    field("update-title", "title").stdout?.includes("Не удалось обновить KOWRK") && hasButton("Закрыть"));
+    field("update-title", "title").stdout?.includes("Не удалось обновить Коврик") && hasButton("Закрыть"));
   assert.equal(deltaAttempts, deltasBeforeMismatch, "Sparkle must skip a delta from another build");
   press("Закрыть");
   await waitFor("Acknowledging the error did not close the update window", () =>

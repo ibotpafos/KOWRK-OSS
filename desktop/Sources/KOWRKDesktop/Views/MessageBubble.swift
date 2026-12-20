@@ -197,7 +197,7 @@ struct MessageBubble: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Открыть \(attachment.name)")
-                    .help("Открыть внутри KOWRK")
+                    .help("Открыть внутри Коврика")
                     Button("Сохранить…", systemImage: "arrow.down.circle") {
                         Task { await store.saveAttachment(attachment) }
                     }

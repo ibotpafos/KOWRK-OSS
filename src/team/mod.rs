@@ -611,7 +611,7 @@ impl FromRequestParts<Team> for Auth {
 }
 
 async fn lookup(db: &Db, hash: [u8; 32]) -> ApiResult<User> {
-    db.run(move |conn| db::user_for_token(conn, &hash)).await
+    db.read(move |conn| db::user_for_token(conn, &hash)).await
 }
 
 fn proof(s: &str, min: usize, max: usize) -> bool {
@@ -736,8 +736,8 @@ async fn logout(State(team): State<Team>, auth: Auth) -> ApiResult<Response> {
 async fn users(State(team): State<Team>, _: Auth) -> ApiResult<Json<Vec<DirectoryUser>>> {
     let mut people = team
         .db
-        .run(move |conn| {
-            Ok(conn.prepare(
+        .read(move |conn| {
+            Ok(conn.prepare_cached(
         "SELECT m.sub,m.name,p.last_seen FROM members m LEFT JOIN member_presence p ON p.sub=m.sub
          WHERE m.enabled=1 AND m.sub IS NOT NULL ORDER BY m.name,m.sub"
     )?.query_map([], |r| Ok(DirectoryUser {
@@ -781,7 +781,7 @@ async fn member(
 
 async fn conversations(State(team): State<Team>, auth: Auth) -> ApiResult<Json<Vec<Conversation>>> {
     team.db
-        .run(move |conn| db::listing(conn, &auth.user.id))
+        .read(move |conn| db::listing(conn, &auth.user.id))
         .await
         .map(Json)
 }
@@ -845,7 +845,7 @@ async fn history(
     Query(page): Query<Page>,
 ) -> ApiResult<Json<Vec<StoredMessage>>> {
     team.db
-        .run(move |conn| db::history(conn, &auth.user.id, &id, page.before, page.after))
+        .read(move |conn| db::history(conn, &auth.user.id, &id, page.before, page.after))
         .await
         .map(Json)
 }
@@ -1052,7 +1052,7 @@ async fn room_ticket(
     if !encrypted && previous.as_deref().is_some_and(livekit::encrypted_room) {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Примите защищённый звонок в обновлённом KOWRK",
+            "Примите защищённый звонок в обновлённом Коврике",
         ));
     }
     // Keep one overlapping seat while the receiving device verifies media.

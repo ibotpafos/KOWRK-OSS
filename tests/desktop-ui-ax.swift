@@ -72,7 +72,7 @@ if args[1] == "paste-text" {
 }
 let app = AXUIElementCreateApplication(pid_t(args[1])!)
 let windows = attribute(app, "AXWindows") as? [AXUIElement] ?? []
-let title = args[2] == "workspace" ? "KOWRK" : args[2]
+let title = args[2] == "workspace" ? "Коврик" : args[2]
 let window = windows.first {
     (attribute($0, "AXIdentifier") as? String) == args[2]
         || (attribute($0, "AXTitle") as? String) == title

@@ -55,7 +55,7 @@ impl Outbox {
             .mode(0o600)
             .open(directory.join(format!("{name}.lock")))?;
         lock.try_lock()
-            .context("Очередь уже открыта в другой копии KOWRK")?;
+            .context("Очередь уже открыта в другой копии Коврика")?;
         let outbox = Self {
             path: directory.join(format!("{name}.json")),
             _lock: lock,

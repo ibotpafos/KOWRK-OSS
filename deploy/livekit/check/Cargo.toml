@@ -5,9 +5,6 @@ edition = "2024"
 publish = false
 license = "Apache-2.0"
 
-[lib]
-path = "../../../src/team/livekit.rs"
-
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

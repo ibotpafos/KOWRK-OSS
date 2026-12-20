@@ -46,9 +46,9 @@ struct WorkspaceView: View {
     @ViewBuilder private var workspaceContent: some View {
         if !store.initialized {
             VStack(spacing: 12) {
-                ProgressView("Подключаемся к KOWRK…")
+                ProgressView("Подключаемся к Коврику…")
                 if showsConnectionHint {
-                    Text("Подключение занимает больше времени, чем обычно. Проверьте интернет или VPN. KOWRK повторяет попытку автоматически.")
+                    Text("Подключение занимает больше времени, чем обычно. Проверьте интернет или VPN. Коврик повторяет попытку автоматически.")
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 340)
@@ -122,7 +122,7 @@ struct WorkspaceView: View {
 
     private var signIn: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text("KOWRK")
+            Text("Коврик")
                 .font(.system(size: 32, weight: .bold))
                 .tracking(-1)
                 .accessibilityAddTraits(.isHeader)

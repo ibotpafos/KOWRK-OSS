@@ -228,7 +228,7 @@ pub(super) async fn action(
         Action::Accept | Action::Ticket if encrypted => {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Для защищённого звонка нужен обновлённый KOWRK и общий код",
+                "Для защищённого звонка нужен обновлённый Коврик и общий код",
             ));
         }
         Action::AcceptEncrypted | Action::TicketEncrypted if !encrypted => {

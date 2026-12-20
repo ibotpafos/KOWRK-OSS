@@ -17,7 +17,7 @@ final class WorkspaceUpdateDriver: NSObject, SPUUserDriver, NSWindowDelegate {
 
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         show(.init(title: "Проверять обновления автоматически?",
-                   detail: "KOWRK будет проверять, вышла ли новая версия.",
+                   detail: "Коврик будет проверять, вышла ли новая версия.",
                    primary: .init("Включить") { reply(.init(automaticUpdateChecks: true, sendSystemProfile: false)) },
                    secondary: .init("Позже") { reply(.init(automaticUpdateChecks: false, sendSystemProfile: false)) }))
     }
@@ -64,7 +64,7 @@ final class WorkspaceUpdateDriver: NSObject, SPUUserDriver, NSWindowDelegate {
     }
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        show(.init(title: "Не удалось обновить KOWRK", detail: error.localizedDescription,
+        show(.init(title: "Не удалось обновить Коврик", detail: error.localizedDescription,
                    secondary: .init("Закрыть", acknowledgement)))
     }
 
@@ -72,7 +72,7 @@ final class WorkspaceUpdateDriver: NSObject, SPUUserDriver, NSWindowDelegate {
         // Sparkle also starts a new download when it falls back from a delta to the full ZIP.
         received = 0
         expected = 0
-        show(.init(title: "Загружаем обновление…", detail: version.map { "KOWRK \($0)" },
+        show(.init(title: "Загружаем обновление…", detail: version.map { "Коврик \($0)" },
                    progress: .indeterminate, secondary: .init("Отменить", cancellation)))
     }
 
@@ -114,7 +114,7 @@ final class WorkspaceUpdateDriver: NSObject, SPUUserDriver, NSWindowDelegate {
     private func showInstallChoice(_ reply: @escaping (SPUUserUpdateChoice) -> Void) {
         let inCall = callBlocksUpdate()
         show(.init(title: "Обновление готово к установке",
-                   detail: inCall ? "KOWRK перезапустится после завершения звонка." : nil,
+                   detail: inCall ? "Коврик перезапустится после завершения звонка." : nil,
                    primary: .init(inCall ? "Установить после звонка" : "Установить и перезапустить") { [weak self] in
                        let needsToWait = self?.callBlocksUpdate() == true
                        self?.show(.init(title: "Устанавливаем обновление…",
@@ -132,7 +132,7 @@ final class WorkspaceUpdateDriver: NSObject, SPUUserDriver, NSWindowDelegate {
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
-        show(.init(title: "KOWRK обновлён", secondary: .init("Готово", acknowledgement)))
+        show(.init(title: "Коврик обновлён", secondary: .init("Готово", acknowledgement)))
     }
 
     func dismissUpdateInstallation() {
@@ -157,7 +157,7 @@ final class WorkspaceUpdateDriver: NSObject, SPUUserDriver, NSWindowDelegate {
         if panel == nil {
             let window = NSPanel(contentRect: .init(x: 0, y: 0, width: 460, height: 260),
                                  styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.title = "Обновление KOWRK"
+            window.title = "Обновление Коврика"
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
