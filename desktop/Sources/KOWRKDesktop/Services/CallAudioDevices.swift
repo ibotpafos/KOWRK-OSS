@@ -13,18 +13,25 @@ final class CallAudioDevices {
     private(set) var inputs: [AudioDevice] = []
     private(set) var outputs: [AudioDevice] = []
 
-    var inputID = UserDefaults.standard.string(forKey: "callInputDevice") ?? "" {
-        didSet {
-            guard inputID != oldValue else { return }
-            UserDefaults.standard.set(inputID, forKey: "callInputDevice")
-            Task { await refresh(input: inputID) }
+    private var preferredInput = UserDefaults.standard.string(forKey: "callInputDevice") ?? ""
+    private var preferredOutput = UserDefaults.standard.string(forKey: "callOutputDevice") ?? ""
+    private var activeInput = ""
+    private var activeOutput = ""
+
+    var inputID: String {
+        get { inputs.contains { $0.id == preferredInput } ? activeInput : preferredInput }
+        set {
+            preferredInput = newValue
+            UserDefaults.standard.set(newValue, forKey: "callInputDevice")
+            Task { await refresh(input: preferredInput) }
         }
     }
-    var outputID = UserDefaults.standard.string(forKey: "callOutputDevice") ?? "" {
-        didSet {
-            guard outputID != oldValue else { return }
-            UserDefaults.standard.set(outputID, forKey: "callOutputDevice")
-            Task { await refresh(output: outputID) }
+    var outputID: String {
+        get { outputs.contains { $0.id == preferredOutput } ? activeOutput : preferredOutput }
+        set {
+            preferredOutput = newValue
+            UserDefaults.standard.set(newValue, forKey: "callOutputDevice")
+            Task { await refresh(output: preferredOutput) }
         }
     }
 
@@ -45,24 +52,23 @@ final class CallAudioDevices {
     }
 
     func prepareForCall() async {
-        await refresh(input: inputID, output: outputID)
+        await refresh(input: preferredInput, output: preferredOutput)
     }
 
     private func refresh(input: String? = nil, output: String? = nil) async {
-        let selectedOutput = outputID
-        let (inputs, outputs) = await withCheckedContinuation { continuation in
+        let (inputs, outputs, mic, speaker) = await withCheckedContinuation { continuation in
             routeQueue.async {
                 continuation.resume(returning: Self.readRoute(inputID: input, outputID: output))
             }
         }
         self.inputs = inputs
         self.outputs = outputs
-        if selectedOutput == outputID {
-            sounds?.outputDeviceID = outputs.first { $0.id == selectedOutput }?.id
-        }
+        activeInput = mic.isDefault ? "" : mic.id
+        activeOutput = speaker.isDefault ? "" : speaker.id
+        sounds?.outputDeviceID = outputs.first { $0.id == activeOutput }?.id
     }
 
-    nonisolated private static func readRoute(inputID: String?, outputID: String?) -> ([AudioDevice], [AudioDevice]) {
+    nonisolated private static func readRoute(inputID: String?, outputID: String?) -> ([AudioDevice], [AudioDevice], AudioDevice, AudioDevice) {
         let started = ContinuousClock.now
         let manager = AudioManager.shared
         let inputs = manager.inputDevices.filter { !$0.isDefault }
@@ -77,6 +83,6 @@ final class CallAudioDevices {
             if manager.outputDevice.id != output.id { manager.outputDevice = output }
         }
         logger.info("Audio route on worker: enumerate \(started.duration(to: listed), privacy: .public), apply \(listed.duration(to: .now), privacy: .public)")
-        return (inputs, outputs)
+        return (inputs, outputs, manager.inputDevice, manager.outputDevice)
     }
 }

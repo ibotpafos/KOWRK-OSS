@@ -46,6 +46,19 @@ enum AudioRouteFixture {
         await devices.prepareForCall()
         precondition(manager.inputDevice.isDefault)
         manager.inputDevices = [AudioDevice(id: "headset")]
+        manager.onDeviceUpdate?(manager)
+        try await waitFor { !devices.inputs.isEmpty }
+        precondition(devices.inputID == "", "Picker should show the active fallback")
+        devices.inputID = "headset"
+        try await waitFor { manager.inputDevice.id == "headset" }
+        manager.outputDevices = []
+        await devices.prepareForCall()
+        manager.outputDevices = [AudioDevice(id: "speaker")]
+        manager.onDeviceUpdate?(manager)
+        try await waitFor { !devices.outputs.isEmpty }
+        precondition(devices.outputID == "" && sounds.outputDeviceID == nil)
+        devices.outputID = "speaker"
+        try await waitFor { sounds.outputDeviceID == "speaker" }
         await devices.prepareForCall()
         precondition(manager.inputDevice.id == "headset")
         devices.inputID = ""
