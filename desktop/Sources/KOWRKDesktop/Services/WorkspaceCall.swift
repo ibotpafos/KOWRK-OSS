@@ -171,6 +171,8 @@ final class WorkspaceCall: NSObject {
             do {
                 await previousCleanup?.value
                 try Task.checkCancellation()
+                await audioDevices.prepareForCall()
+                try Task.checkCancellation()
                 let voiceEncoding = AudioEncoding(maxBitrate: AudioEncoding.presetMusic.maxBitrate,
                                                   bitratePriority: .high, networkPriority: .high)
                 // Leave time for the final full join within the server's 30 s lone-peer grace,
