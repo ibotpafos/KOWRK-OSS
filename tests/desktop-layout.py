@@ -24,6 +24,12 @@ def run(*args, **options):
 
 with tempfile.TemporaryDirectory(prefix="kowrk-layout-", dir=dist) as directory:
     work = Path(directory)
+    sources = desktop / "Sources/KOWRKDesktop"
+    route = (sources / "Services/CallAudioDevices.swift").read_text().replace("import LiveKit", "")
+    fixture = work / "AudioRoute.swift"
+    fixture.write_text(route + "\n" + (root / "tests/fixtures/AudioRouteFixture.swift").read_text())
+    run("swiftc", "-parse-as-library", fixture, sources / "Models/CallHandoff.swift", "-o", work / "route")
+    run(work / "route", timeout=12)
     package = work / "desktop"
     shutil.copytree(desktop, package, ignore=shutil.ignore_patterns(".build"))
     core = work / release_core
