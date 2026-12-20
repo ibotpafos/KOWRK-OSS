@@ -264,7 +264,7 @@ async function desktopCallQuality() {
           }
           return;
         }
-        if (fullReconnect) fullReconnect.started = true;
+        if (fullReconnect) fullReconnect.started ??= performance.now();
         if (rejectedAttempts > 0) {
           socket.end(unavailable);
           if (--rejectedAttempts === 0) signalingRestoredAt = performance.now();
@@ -336,12 +336,14 @@ async function desktopCallQuality() {
         fullReconnect.started || fullReconnect.quickAttempts > 9, 240);
       assert.ok(fullReconnect.waitedForJoin >= 6500, "The fixture must exercise the join-response timeout");
       assert.ok(fullReconnect.started, `Full reconnect still had not started after ${fullReconnect.quickAttempts} quick attempts`);
+      const elapsed = fullReconnect.started - fullReconnect.stalledAt;
+      assert.ok(elapsed < 30_000, `Full reconnect started after the 30 s grace period (${elapsed.toFixed()} ms)`);
       await waitFor("Full reconnect did not restore the call", () => {
         const label = networkLabel();
         return label && label !== "Переподключение…" && label !== "Связь потеряна";
       }, 60);
       await waitFor("Full reconnect did not restore participants", () => snapshot().includes(`В звонке: ${participantCount}`));
-      console.log(`LiveKit fully rejoined after ${fullReconnect.quickAttempts} quick attempts, including a stalled join`);
+      console.log(`LiveKit fully rejoined after ${fullReconnect.quickAttempts} quick attempts, full join started at ${elapsed.toFixed()} ms`);
       fullReconnect = undefined;
     },
     close() { for (const socket of connections) socket.destroy(); proxy.close(); },
